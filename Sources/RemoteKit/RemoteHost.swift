@@ -81,9 +81,13 @@ public final class RemoteHost: @unchecked Sendable {
     if accepted {
       session.start()
     } else {
-      connection.start { _ in }
-      connection.sendMessage(ControlMessage.bye.encoded())
-      connection.close()
+      // Say why once the link is up (a QUIC stream exists only then), then hang up.
+      let name = configuration.deviceName
+      connection.start { event in
+        guard case .ready = event else { return }
+        connection.sendMessage(ControlMessage.bye(reason: "\(name) is already shared with another device.").encoded())
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { connection.close() }
+      }
     }
   }
 
@@ -179,7 +183,7 @@ public final class RemoteHost: @unchecked Sendable {
     func startStreaming(_ hello: Hello) {
       let config = host.configuration
       guard let codec = config.codecs.first(where: { hello.codecs.contains($0) }) else {
-        send(.bye)
+        send(.bye(reason: "No video format both devices support."))
         return close()
       }
       let settings = CaptureSettings(
@@ -190,7 +194,7 @@ public final class RemoteHost: @unchecked Sendable {
         do {
           try await source.start(settings) { [weak self] frame in self?.encode(frame, codec: codec, fps: settings.fps) }
         } catch {
-          self.send(.bye)
+          self.send(.bye(reason: "The host couldn't capture its screen: \(error.localizedDescription)"))
           self.close()
         }
       }

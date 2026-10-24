@@ -69,7 +69,7 @@ public final class DisplayInjector: InputInjector, @unchecked Sendable {
     case .scroll(let dx, let dy, let continuous):
       let e = CGEvent(
         scrollWheelEvent2Source: source, units: continuous ? .pixel : .line, wheelCount: 2,
-        wheel1: Int32(-dy.rounded()), wheel2: Int32(-dx.rounded()), wheel3: 0)
+        wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)
       e?.location = lastPoint
       if continuous { e?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
       post(e)

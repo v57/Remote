@@ -4,6 +4,13 @@ import PackageDescription
 // Each layer is its own library so it can be swapped while testing (Ideas/Remote Stack.md):
 // RemoteCore holds the interfaces and the wire protocol; capture, codec, transport and input each implement them;
 // RemoteKit wires a host and a viewer session together; RemoteUI is the SwiftUI layer.
+
+/// Another v57 repository: GitHub's main branch, or the checkout next to this one with `V57_LOCAL=1`.
+func v57(_ name: String) -> Package.Dependency {
+  Context.environment["V57_LOCAL"] == nil
+    ? .package(url: "https://github.com/v57/\(name).git", branch: "main") : .package(path: "../\(name)")
+}
+
 let library: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 let ui: [SwiftSetting] = [.swiftLanguageMode(.v6), .defaultIsolation(MainActor.self)]
 
@@ -19,6 +26,7 @@ let package = Package(
     .library(name: "RemoteKit", targets: ["RemoteKit"]),
     .library(name: "RemoteUI", targets: ["RemoteUI"]),
   ],
+  dependencies: [v57("Component")],
   targets: [
     .target(name: "RemoteCore", swiftSettings: library),
     .target(name: "RemoteTransport", dependencies: ["RemoteCore"], swiftSettings: library),
@@ -29,7 +37,9 @@ let package = Package(
       name: "RemoteKit",
       dependencies: ["RemoteCore", "RemoteTransport", "RemoteCapture", "RemoteCodec", "RemoteInput"],
       swiftSettings: library),
-    .target(name: "RemoteUI", dependencies: ["RemoteKit"], swiftSettings: ui),
+    .target(
+      name: "RemoteUI", dependencies: ["RemoteKit", .product(name: "ComponentKit", package: "Component")],
+      swiftSettings: ui),
     .testTarget(name: "RemoteCoreTests", dependencies: ["RemoteCore"], swiftSettings: library),
     .testTarget(
       name: "RemoteKitTests", dependencies: ["RemoteKit", "RemoteTransport", "RemoteCodec", "RemoteCapture"],

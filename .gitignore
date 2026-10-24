@@ -1,5 +1,6 @@
 # Build products (SwiftPM and the DerivedData path used by CLI builds)
 .build/
+.build-ios/
 build/
 
 # Xcode user state (scheme selection, breakpoints) — machine-local

@@ -28,10 +28,10 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
   private func makeSession() throws {
     let codecType = settings.codec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
     var created: VTCompressionSession?
-    let lowLatency: [CFString: Any] = [
-      kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
-      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
-    ]
+    var lowLatency: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true]
+    if #available(iOS 17.4, *) {
+      lowLatency[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder] = true
+    }
     var status = VTCompressionSessionCreate(
       allocator: nil, width: Int32(settings.width), height: Int32(settings.height), codecType: codecType,
       encoderSpecification: lowLatency as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,

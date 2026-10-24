@@ -18,7 +18,8 @@ import Testing
       .input(.text("héllo 🌍")),
       .ping(123_456_789),
       .pong(987_654_321),
-      .bye,
+      .bye(reason: ""),
+      .bye(reason: "Busy with another viewer."),
     ]
     for m in messages {
       #expect(try ControlMessage(decoding: m.encoded()) == m)

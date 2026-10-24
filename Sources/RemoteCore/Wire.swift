@@ -82,7 +82,7 @@ public enum InputEvent: Sendable, Equatable {
   /// Normalized to the streamed surface, 0...1.
   case pointerMove(x: Float, y: Float)
   case pointerButton(MouseButton, down: Bool, x: Float, y: Float, clicks: UInt8)
-  /// Points; positive y scrolls content down (as a wheel moved toward the user).
+  /// Points, with the sign of a macOS scroll event: positive y moves the content down.
   case scroll(dx: Float, dy: Float, continuous: Bool)
   /// A USB HID keyboard usage (page 7), so keys mean positions, not characters.
   case key(usage: UInt16, down: Bool, modifiers: KeyModifiers)
@@ -98,7 +98,8 @@ public enum ControlMessage: Sendable, Equatable {
   case input(InputEvent)
   case ping(UInt64)
   case pong(UInt64)
-  case bye
+  /// Ending the session; `reason` is shown to the user (empty for a plain goodbye).
+  case bye(reason: String)
 }
 
 // MARK: - Encoding
@@ -208,8 +209,9 @@ extension ControlMessage {
     case .pong(let t):
       w.u8(Tag.pong.rawValue)
       w.u64(t)
-    case .bye:
+    case .bye(let reason):
       w.u8(Tag.bye.rawValue)
+      w.string(reason)
     }
     return w.data
   }
@@ -243,7 +245,7 @@ extension ControlMessage {
     case .input: self = .input(try InputEvent(from: &r))
     case .ping: self = .ping(try r.u64())
     case .pong: self = .pong(try r.u64())
-    case .bye: self = .bye
+    case .bye: self = .bye(reason: r.remaining > 0 ? try r.string() : "")
     }
   }
 }

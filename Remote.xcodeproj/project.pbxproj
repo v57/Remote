@@ -1,0 +1,432 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 90;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AE0700000000000000000F01 /* RemoteUI in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E01 /* RemoteUI */; };
+		AE0700000000000000000F02 /* ComponentKit in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E02 /* ComponentKit */; };
+		AE0700000000000000000F11 /* RemoteUI in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E11 /* RemoteUI */; };
+		AE0700000000000000000F12 /* ComponentKit in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E12 /* ComponentKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AE0700000000000000000120 /* Remote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Remote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AE0700000000000000001120 /* Remote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Remote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		AE0700000000000000000010 /* Remote */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Remote;
+			sourceTree = "<group>";
+		};
+		AE0700000000000000001010 /* Remote-iOS */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "Remote-iOS";
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AE0700000000000130000000 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				AE0700000000000000000F01 /* RemoteUI in Frameworks */,
+				AE0700000000000000000F02 /* ComponentKit in Frameworks */,
+			);
+		};
+		AE0700000000001130000000 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				AE0700000000000000000F11 /* RemoteUI in Frameworks */,
+				AE0700000000000000000F12 /* ComponentKit in Frameworks */,
+			);
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AE0700000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				AE0700000000000000000010 /* Remote */,
+				AE0700000000000000001010 /* Remote-iOS */,
+				AE0700000000000000000020 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AE0700000000000000000020 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AE0700000000000000000120 /* Remote.app */,
+				AE0700000000000000001120 /* Remote.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AE0700000000000100000000 /* Remote */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AE0700000000000110000000 /* Build configuration list for PBXNativeTarget "Remote" */;
+			buildPhases = (
+				AE0700000000000120000000 /* Sources */,
+				AE0700000000000130000000 /* Frameworks */,
+				AE0700000000000140000000 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				AE0700000000000000000010 /* Remote */,
+			);
+			name = Remote;
+			packageProductDependencies = (
+				AE0700000000000000000E01 /* RemoteUI */,
+				AE0700000000000000000E02 /* ComponentKit */,
+			);
+			productName = Remote;
+			productReference = AE0700000000000000000120 /* Remote.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AE0700000000001100000000 /* Remote iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AE0700000000001110000000 /* Build configuration list for PBXNativeTarget "Remote iOS" */;
+			buildPhases = (
+				AE0700000000001120000000 /* Sources */,
+				AE0700000000001130000000 /* Frameworks */,
+				AE0700000000001140000000 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				AE0700000000000000001010 /* Remote-iOS */,
+			);
+			name = "Remote iOS";
+			packageProductDependencies = (
+				AE0700000000000000000E11 /* RemoteUI */,
+				AE0700000000000000000E12 /* ComponentKit */,
+			);
+			productName = Remote;
+			productReference = AE0700000000000000001120 /* Remote.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AE0700000000000000000000 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2710;
+				LastUpgradeCheck = 2710;
+				TargetAttributes = {
+					AE0700000000000100000000 = {
+						CreatedOnToolsVersion = 27.1;
+					};
+					AE0700000000001100000000 = {
+						CreatedOnToolsVersion = 27.1;
+					};
+				};
+			};
+			buildConfigurationList = AE0700000000000010000000 /* Build configuration list for PBXProject "Remote" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = AE0700000000000000000001;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				AE0700000000000000000D01 /* XCLocalSwiftPackageReference "." */,
+				AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */,
+			);
+			preferredProjectObjectVersion = 90;
+			productRefGroup = AE0700000000000000000020 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AE0700000000000100000000 /* Remote */,
+				AE0700000000001100000000 /* Remote iOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AE0700000000000140000000 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		AE0700000000001140000000 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AE0700000000000120000000 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		AE0700000000001120000000 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AE0700000000001111000000 /* Debug configuration for PBXNativeTarget "Remote iOS" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = AUCR797TMH;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Info-iOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Remote;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Remote finds and connects to your Macs on this network to show and control their screens.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIStatusBarHidden = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.v57.remote;
+				PRODUCT_NAME = Remote;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AE0700000000001112000000 /* Release configuration for PBXNativeTarget "Remote iOS" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = AUCR797TMH;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Info-iOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Remote;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Remote finds and connects to your Macs on this network to show and control their screens.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIStatusBarHidden = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.v57.remote;
+				PRODUCT_NAME = Remote;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		AE0700000000000011000000 /* Debug configuration for PBXProject "Remote" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AE0700000000000012000000 /* Release configuration for PBXProject "Remote" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		AE0700000000000111000000 /* Debug configuration for PBXNativeTarget "Remote" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				"ARCHS[sdk=macosx*]" = arm64;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = AUCR797TMH;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Info-macOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Remote;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Remote shares this Mac's screen with your other devices and connects to theirs.";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.v57.remote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		AE0700000000000112000000 /* Release configuration for PBXNativeTarget "Remote" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				"ARCHS[sdk=macosx*]" = arm64;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = AUCR797TMH;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Info-macOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Remote;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Remote shares this Mac's screen with your other devices and connects to theirs.";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.v57.remote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AE0700000000000010000000 /* Build configuration list for PBXProject "Remote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AE0700000000000011000000 /* Debug configuration for PBXProject "Remote" */,
+				AE0700000000000012000000 /* Release configuration for PBXProject "Remote" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		AE0700000000000110000000 /* Build configuration list for PBXNativeTarget "Remote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AE0700000000000111000000 /* Debug configuration for PBXNativeTarget "Remote" */,
+				AE0700000000000112000000 /* Release configuration for PBXNativeTarget "Remote" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		AE0700000000001110000000 /* Build configuration list for PBXNativeTarget "Remote iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AE0700000000001111000000 /* Debug configuration for PBXNativeTarget "Remote iOS" */,
+				AE0700000000001112000000 /* Release configuration for PBXNativeTarget "Remote iOS" */,
+			);
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AE0700000000000000000D01 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/v57/Component.git";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AE0700000000000000000E01 /* RemoteUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RemoteUI;
+		};
+		AE0700000000000000000E02 /* ComponentKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */;
+			productName = ComponentKit;
+		};
+		AE0700000000000000000E11 /* RemoteUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RemoteUI;
+		};
+		AE0700000000000000000E12 /* ComponentKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */;
+			productName = ComponentKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = AE0700000000000000000000 /* Project object */;
+}

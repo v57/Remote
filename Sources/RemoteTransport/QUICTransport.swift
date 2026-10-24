@@ -284,20 +284,29 @@ public final class QUICListener: Listener, @unchecked Sendable {
   private let identity: DeviceIdentity
   private let serviceName: String?
   private let requestedPort: UInt16
+  private let loopbackOnly: Bool
   private var listener: NWListener?
   public private(set) var port: UInt16?
 
-  /// `serviceName` advertises the listener over Bonjour; `port` 0 picks a free one.
-  public init(identity: DeviceIdentity, serviceName: String?, port: UInt16 = 0) {
+  /// `serviceName` advertises the listener over Bonjour; `port` 0 picks a free one; `loopbackOnly` accepts
+  /// connections from this machine only (the simulator, tests), which needs no local network or firewall approval.
+  public init(identity: DeviceIdentity, serviceName: String?, port: UInt16 = 0, loopbackOnly: Bool = false) {
     self.identity = identity
     self.serviceName = serviceName
     self.requestedPort = port
+    self.loopbackOnly = loopbackOnly
   }
 
   public func start(onConnection: @escaping @Sendable (any Connection) -> Void) throws {
     let params = QUICTransport.parameters(identity: identity, server: true)
     let port = requestedPort == 0 ? NWEndpoint.Port.any : NWEndpoint.Port(rawValue: requestedPort)!
-    let listener = try NWListener(using: params, on: port)
+    let listener: NWListener
+    if loopbackOnly {
+      params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+      listener = try NWListener(using: params)
+    } else {
+      listener = try NWListener(using: params, on: port)
+    }
     if let serviceName { listener.service = NWListener.Service(name: serviceName, type: QUICTransport.bonjourType) }
     let identity = identity
     listener.newConnectionGroupHandler = { group in

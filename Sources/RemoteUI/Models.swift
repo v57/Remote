@@ -1,0 +1,215 @@
+import Foundation
+import Network
+import Observation
+import RemoteCapture
+import RemoteCore
+import RemoteInput
+import RemoteKit
+import RemoteTransport
+
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// This device's name and long-lived identity, shared by the host and the viewer.
+enum Device {
+  static var name: String {
+    #if os(macOS)
+    Host.current().localizedName ?? "Mac"
+    #else
+    UIDevice.current.name
+    #endif
+  }
+
+  static func identity() throws -> DeviceIdentity { try DeviceIdentity.loadOrCreate(name: name) }
+}
+
+/// One connection to a host, as the screens see it.
+@Observable
+public final class ViewerSession: Identifiable {
+  public let id = UUID()
+  public let host: DiscoveredHost
+  public private(set) var state: RemoteViewer.State = .connecting
+  public private(set) var stats = RemoteViewer.Stats()
+  let presenter = FramePresenter()
+  private var viewer: RemoteViewer?
+
+  init(host: DiscoveredHost) {
+    self.host = host
+  }
+
+  func start() {
+    do {
+      let identity = try Device.identity()
+      let connection = QUICTransport.connect(to: host.endpoint, identity: identity)
+      let viewer = RemoteViewer(
+        deviceName: Device.name, connection: connection, trust: DefaultsTrustStore(key: "knownHosts"),
+        maxDimension: Self.maxDimension)
+      let presenter = presenter
+      viewer.onFrame = { presenter.present($0) }
+      viewer.onStateChange = { [weak self] state in Task { @MainActor in self?.state = state } }
+      viewer.onStats = { [weak self] stats in Task { @MainActor in self?.stats = stats } }
+      self.viewer = viewer
+      viewer.start()
+    } catch {
+      state = .closed(reason: "This device has no identity: \(error)")
+    }
+  }
+
+  func send(_ event: InputEvent) { viewer?.send(event) }
+
+  public func close() {
+    viewer?.close()
+    viewer = nil
+  }
+
+  /// The longest side of this device's screen in pixels, as the most worth streaming.
+  static var maxDimension: Int {
+    #if os(macOS)
+    let size = NSScreen.main.map { $0.frame.size.applying(.init(scaleX: $0.backingScaleFactor, y: $0.backingScaleFactor)) }
+    #else
+    let size = Optional(UIScreen.main.nativeBounds.size)
+    #endif
+    return min(Int(max(size?.width ?? 2560, size?.height ?? 2560)), 3840)
+  }
+}
+
+/// Hosts on the local network, plus any typed-in address.
+@Observable
+public final class HostDirectory {
+  public private(set) var hosts: [DiscoveredHost] = []
+  private let browser = HostBrowser()
+
+  public init() {}
+
+  public func start() {
+    browser.start { [weak self] found in Task { @MainActor in self?.hosts = found } }
+  }
+
+  public func stop() { browser.stop() }
+}
+
+#if os(macOS)
+/// Sharing this Mac.
+@Observable
+public final class HostController {
+  public enum Source: String, CaseIterable, Identifiable {
+    case display = "Display"
+    case testPattern = "Test pattern"
+    public var id: String { rawValue }
+  }
+
+  public static let defaultPort: UInt16 = 47_990
+
+  public private(set) var isSharing = false
+  public private(set) var state: RemoteHost.State = .idle
+  public private(set) var error: String?
+  public var pendingRequest: RemoteHost.PairingRequest?
+  public private(set) var trustedViewers: [(fingerprint: String, name: String)] = []
+  public var source: Source = .display
+  public private(set) var port: UInt16?
+  /// Debug builds can approve every viewer, for automated runs.
+  public var approvesEveryone = false
+  /// Advertise over Bonjour (off for runs against the simulator, which connects by address).
+  public var advertises = true
+  /// Accept connections from this Mac only.
+  public var loopbackOnly = false
+
+  private var host: RemoteHost?
+  private var listener: QUICListener?
+  /// Keeps App Nap from throttling capture and encoding while the window is in the background.
+  private var activity: NSObjectProtocol?
+  private let trust = DefaultsTrustStore(key: "trustedViewers")
+
+  public init() {
+    reloadTrusted()
+  }
+
+  public func start() {
+    guard !isSharing else { return }
+    error = nil
+    do {
+      let identity = try Device.identity()
+      let useTestPattern = source == .testPattern
+      if !useTestPattern, !DisplayInjector.isTrusted(prompt: true) {
+        error = "Allow Remote in Privacy & Security › Accessibility so viewers can control this Mac."
+      }
+      let injector: any InputInjector = useTestPattern ? RecordingInjector() : DisplayInjector()
+      let host = RemoteHost(
+        configuration: .init(deviceName: Device.name, fingerprint: identity.fingerprint),
+        trust: trust, injector: injector,
+        makeSource: { useTestPattern ? SyntheticSource() as any CaptureSource : ScreenCaptureSource() })
+      host.onPairingRequest = { [weak self] request in
+        Task { @MainActor in
+          guard let self else { return }
+          if self.approvesEveryone { request.approve() } else { self.pendingRequest = request }
+        }
+      }
+      host.onStateChange = { [weak self] state in
+        Task { @MainActor in
+          self?.state = state
+          if state == .idle { self?.pendingRequest = nil }
+          self?.reloadTrusted()
+        }
+      }
+      let listener = QUICListener(
+        identity: identity, serviceName: advertises ? Device.name : nil, port: Self.defaultPort,
+        loopbackOnly: loopbackOnly)
+      try listener.start { connection in host.accept(connection) }
+      self.host = host
+      self.listener = listener
+      port = Self.defaultPort
+      isSharing = true
+      activity = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiated, .latencyCritical], reason: "Sharing this Mac's screen")
+    } catch {
+      self.error = "Couldn't start sharing: \(error.localizedDescription)"
+    }
+  }
+
+  public func stop() {
+    host?.disconnect()
+    listener?.stop()
+    host = nil
+    listener = nil
+    if let activity { ProcessInfo.processInfo.endActivity(activity) }
+    activity = nil
+    isSharing = false
+    state = .idle
+    pendingRequest = nil
+  }
+
+  public func revoke(_ fingerprint: String) {
+    trust.revoke(fingerprint)
+    reloadTrusted()
+  }
+
+  private func reloadTrusted() {
+    trustedViewers = trust.trusted.map { ($0.key, $0.value) }.sorted { $0.name < $1.name }
+  }
+}
+#endif
+
+/// Open sessions, so a window or a cover can find its session by id.
+@Observable
+public final class SessionStore {
+  private var sessions: [UUID: ViewerSession] = [:]
+
+  public init() {}
+
+  /// Starts connecting to `host`.
+  public func open(_ host: DiscoveredHost) -> ViewerSession {
+    let session = ViewerSession(host: host)
+    sessions[session.id] = session
+    session.start()
+    return session
+  }
+
+  public func session(_ id: UUID) -> ViewerSession? { sessions[id] }
+
+  public func close(_ id: UUID) {
+    sessions.removeValue(forKey: id)?.close()
+  }
+}

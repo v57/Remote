@@ -18,6 +18,7 @@ public final class RemoteViewer: @unchecked Sendable {
     public var bitsPerSecond = 0
     public var roundTrip: Double?
     public var lostFrames = 0
+    public init() {}
   }
 
   public typealias DecoderFactory =
@@ -71,7 +72,7 @@ public final class RemoteViewer: @unchecked Sendable {
   }
 
   public func close() {
-    connection.sendMessage(ControlMessage.bye.encoded())
+    connection.sendMessage(ControlMessage.bye(reason: "").encoded())
     connection.close()
   }
 
@@ -115,7 +116,8 @@ public final class RemoteViewer: @unchecked Sendable {
     case .pong(let sent):
       let rtt = Double(Clock.now() - sent) / 1000
       lock.withLock { stats.roundTrip = rtt }
-    case .bye:
+    case .bye(let reason):
+      if !reason.isEmpty { set(.closed(reason: reason)) }
       connection.close()
     case .hello, .requestKeyframe, .input, .ping:
       break
