@@ -54,7 +54,34 @@ public final class WindowsInputInjector: InputInjector, @unchecked Sendable {
       if commandIsControl, vk == VK_RWIN { vk = VK_RCONTROL }
       key(WORD(vk), down: down)
     case .text(let text):
-      for unit in text.utf16 {
+      type(text)
+    }
+  }
+
+  /// Characters the target's keyboard layout has (without AltGr) go in as their keys, the rest as Unicode packets
+  /// one at a time: an app resolves a packet's character when it reads the message, so a burst of packets reads
+  /// as the last character over and over in a WinUI text box.
+  private func type(_ text: String) {
+    let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nil))
+    // Composed, so "Ü" is one character and not a U and a combining mark the app may drop.
+    for unit in text.precomposedStringWithCanonicalMapping.utf16 {
+      if unit == 0x0A || unit == 0x0D {
+        key(WORD(VK_RETURN), down: true)
+        key(WORD(VK_RETURN), down: false)
+        continue
+      }
+      let scan = unit >= 0x20 ? VkKeyScanExW(WCHAR(unit), layout) : -1
+      let shifts = Int(scan) >> 8 & 0xFF
+      let viaKey =
+        scan != -1 && shifts & ~1 == 0 && Self.keyTypes(unit, vk: UINT(scan & 0xFF), shift: shifts & 1 != 0, layout)
+      if viaKey {
+        let vk = WORD(scan & 0xFF)
+        if shifts & 1 != 0 { key(WORD(VK_LSHIFT), down: true) }
+        key(vk, down: true)
+        key(vk, down: false)
+        if shifts & 1 != 0 { key(WORD(VK_LSHIFT), down: false) }
+        Sleep(Self.keyPace)
+      } else {
         for down in [true, false] {
           var input = INPUT()
           input.type = DWORD(INPUT_KEYBOARD)
@@ -63,8 +90,24 @@ public final class WindowsInputInjector: InputInjector, @unchecked Sendable {
             dwExtraInfo: 0)
           SendInput(1, &input, Int32(MemoryLayout<INPUT>.size))
         }
+        Sleep(Self.packetPace)
       }
     }
+  }
+
+  /// Milliseconds after each typed key and each Unicode packet, so a slow app (a WinUI text box in a VM) reads
+  /// them in order; `REMOTE_KEY_PACE` and `REMOTE_PACKET_PACE` override them.
+  static let keyPace = UInt32(ProcessInfo.processInfo.environment["REMOTE_KEY_PACE"].flatMap { Int($0) } ?? 10)
+  static let packetPace = UInt32(ProcessInfo.processInfo.environment["REMOTE_PACKET_PACE"].flatMap { Int($0) } ?? 30)
+
+  /// Whether the key VkKeyScanEx found types exactly this character (it offers the plain letter for an accented
+  /// one that only a dead key makes).
+  private static func keyTypes(_ unit: UInt16, vk: UINT, shift: Bool, _ layout: HKL?) -> Bool {
+    var state = [UInt8](repeating: 0, count: 256)
+    if shift { state[Int(VK_SHIFT)] = 0x80 }
+    var out = [WCHAR](repeating: 0, count: 4)
+    let count = ToUnicodeEx(vk, MapVirtualKeyExW(vk, UINT(MAPVK_VK_TO_VSC), layout), state, &out, 4, 0x4, layout)
+    return count == 1 && out[0] == unit
   }
 
   private func move(_ p: (x: Double, y: Double)) {
@@ -99,14 +142,20 @@ public final class WindowsInputInjector: InputInjector, @unchecked Sendable {
     SendInput(1, &input, Int32(MemoryLayout<INPUT>.size))
   }
 
-  /// Brings the shared window to the front (Windows only lets the foreground app do that, so first a no-op Alt
-  /// press makes this process eligible).
+  /// Brings the shared window to the front. Windows lets only the foreground thread do that, so this thread joins
+  /// the foreground window's input queue for the call (a tapped Alt, the usual trick, arrives after the switch and
+  /// opens the app's key tips, which then eat the typing).
   private func bringToFront(_ id: UInt32) {
     guard let hwnd = WindowsWindows.window(id), GetForegroundWindow() != hwnd else { return }
     if IsIconic(hwnd) { ShowWindow(hwnd, SW_RESTORE) }
-    key(WORD(VK_MENU), down: true)
-    key(WORD(VK_MENU), down: false)
+    let mine = GetCurrentThreadId()
+    let foreground = GetWindowThreadProcessId(GetForegroundWindow(), nil)
+    let attached = foreground != 0 && foreground != mine && AttachThreadInput(mine, foreground, true)
+    BringWindowToTop(hwnd)
     SetForegroundWindow(hwnd)
+    if attached { AttachThreadInput(mine, foreground, false) }
+    // Give the switch a moment, so the click that follows lands in the window now on top.
+    Sleep(30)
   }
 
   private static let extendedKeys: Set<Int32> = [

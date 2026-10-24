@@ -145,7 +145,8 @@ public enum WindowsWindows {
       return true
     }, LPARAM(Int(bitPattern: context)))
     return box.windows.compactMap { hwnd in
-      guard IsWindowVisible(hwnd), GetWindow(hwnd, UINT(GW_OWNER)) == nil else { return nil }
+      // Not the host's own console.
+      guard IsWindowVisible(hwnd), GetWindow(hwnd, UINT(GW_OWNER)) == nil, hwnd != GetConsoleWindow() else { return nil }
       let style = GetWindowLongW(hwnd, GWL_EXSTYLE)
       if style & Int32(WS_EX_TOOLWINDOW) != 0 { return nil }
       var cloaked: DWORD = 0
