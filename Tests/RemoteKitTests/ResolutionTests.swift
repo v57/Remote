@@ -17,16 +17,47 @@ final class SizeProbe: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct ResolutionTests {
-  @Test func stepsFollowTheBitrate() {
-    #expect(RemoteHost.step(for: 20_000_000, width: 2560, height: 1600, fps: 60) == 1)
-    #expect(RemoteHost.step(for: 5_000_000, width: 2560, height: 1600, fps: 60) == 0.625)
-    #expect(RemoteHost.step(for: 2_000_000, width: 2560, height: 1600, fps: 60) == 0.5)
-    // A still window sends few frames, each with room for full size.
-    #expect(RemoteHost.step(for: 3_000_000, width: 2560, height: 1600, fps: 15) == 1)
-    // Small pictures stay as they are.
-    #expect(RemoteHost.step(for: 2_000_000, width: 1280, height: 720, fps: 60) == 1)
-    #expect(RemoteHost.size(width: 2560, height: 1600, scale: 0.625) == (1600, 1000))
-    #expect(RemoteHost.size(width: 2560, height: 1792, scale: 0.625) == (1600, 1120))
+  /// Feeds `seconds` identical seconds to the ladder, returning the scale after each.
+  func run(_ ladder: inout ResolutionLadder, _ seconds: Int, bitrate: Int = 2_000_000, submitted: Int = 60,
+    encoded: Int = 60, width: Int = 2560, height: Int = 1600) -> [Double]
+  {
+    (0..<seconds).map { _ in
+      _ = ladder.second(bitrate: bitrate, submitted: submitted, encoded: encoded, width: width, height: height)
+      return ladder.scale
+    }
+  }
+
+  @Test func hungryEncoderStepsDown() {
+    var ladder = ResolutionLadder()
+    #expect(run(&ladder, 5) == [1, 1, 1, 1, 1], "fed and keeping up")
+    #expect(run(&ladder, 6, encoded: 8) == [1, 0.625, 0.625, 0.5, 0.5, 0.5], "two hungry seconds a step, down to 1280")
+    var small = ResolutionLadder()
+    #expect(run(&small, 6, encoded: 8, width: 1280, height: 720).allSatisfy { $0 == 1 }, "small pictures stay")
+    var still = ResolutionLadder()
+    #expect(run(&still, 6, submitted: 3, encoded: 1).allSatisfy { $0 == 1 }, "a still window isn't hungry")
+    #expect(ResolutionLadder.size(width: 2560, height: 1600, scale: 0.625) == (1600, 1000))
+    #expect(ResolutionLadder.size(width: 2560, height: 1792, scale: 0.625) == (1600, 1120))
+  }
+
+  @Test func stepsUpWhenTheBitrateGrowsOrTheContentCalms() {
+    var ladder = ResolutionLadder()
+    _ = run(&ladder, 2, encoded: 8)
+    #expect(ladder.scale == 0.625)
+    #expect(run(&ladder, 4, bitrate: 2_600_000).last == 1, "30% more bitrate for four seconds")
+    _ = run(&ladder, 2, encoded: 8)
+    #expect(ladder.scale == 0.625)
+    #expect(run(&ladder, 4, submitted: 30, encoded: 30).last == 1, "half the frame rate for four seconds")
+  }
+
+  @Test func triesTheLargerStepLessOftenWhileItStaysHungry() {
+    var ladder = ResolutionLadder()
+    _ = run(&ladder, 2, encoded: 8)
+    let waited = run(&ladder, 30)
+    #expect(waited.dropLast().allSatisfy { $0 == 0.625 } && waited.last == 1, "tries after 30 s")
+    _ = run(&ladder, 2, encoded: 8)
+    #expect(ladder.scale == 0.625, "still hungry at full size")
+    let longer = run(&ladder, 60)
+    #expect(longer.prefix(59).allSatisfy { $0 == 0.625 } && longer.last == 1, "then after 60 s")
   }
 
   @Test func encoderSwitchesSizeWithAKeyframeTheDecoderFollows() async throws {
@@ -62,11 +93,13 @@ final class SizeProbe: @unchecked Sendable {
     decoder.invalidate()
   }
 
-  @Test func lowBitrateStreamsASmallerPicture() async {
+  @Test func hungryStreamGetsASmallerPicture() async {
     let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
+    // Noise no encoder can compress, at 2 Mbps: rate control drops most frames at full size.
     let host = RemoteHost(
       configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", bitrate: 2_000_000, fps: 60),
-      trust: trust, injector: RecordingInjector(), makeSource: { SyntheticSource(width: 2560, height: 1600) })
+      trust: trust, injector: RecordingInjector(),
+      makeSource: { SyntheticSource(width: 2560, height: 1600, noise: true) })
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
     let sizes = SizeProbe()
@@ -75,28 +108,9 @@ final class SizeProbe: @unchecked Sendable {
     viewer.onStateChange = { if case .streaming(let info) = $0 { infos.add(info) } }
     host.accept(hostSide)
     viewer.start()
-    #expect(await waitUntil { sizes.widths.count >= 10 })
-    #expect(sizes.widths.allSatisfy { $0 == 1280 })
-    #expect(infos.all.first?.width == 1280)
-    #expect(infos.all.first?.height == 800)
-    viewer.close()
-  }
-
-  @Test func lossStepsTheResolutionDownMidStream() async {
-    let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
-    let host = RemoteHost(
-      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60),
-      trust: trust, injector: RecordingInjector(), makeSource: { SyntheticSource(width: 2560, height: 1600) })
-    // Loss beyond what parity covers cuts the bitrate a fifth each second, from 8 Mbps (1600×1000) to under what
-    // 1600×1000 needs.
-    let (hostSide, viewerSide) = LoopbackTransport.pair(datagramLoss: 0.15)
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
-    let sizes = SizeProbe()
-    viewer.onFrame = { sizes.add($0.width) }
-    host.accept(hostSide)
-    viewer.start()
-    #expect(await waitUntil { sizes.widths.contains(1600) })
-    #expect(await waitUntil(15) { sizes.widths.suffix(5).count == 5 && sizes.widths.suffix(5).allSatisfy { $0 == 1280 } })
+    #expect(await waitUntil { sizes.widths.contains(2560) })
+    #expect(await waitUntil(15) { sizes.widths.suffix(5).count == 5 && sizes.widths.suffix(5).allSatisfy { $0 < 2560 } })
+    #expect(infos.all.contains { $0.width < 2560 }, "each size is announced")
     viewer.close()
   }
 }

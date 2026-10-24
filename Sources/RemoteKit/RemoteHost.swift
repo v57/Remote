@@ -31,28 +31,6 @@ public final class RemoteHost: @unchecked Sendable {
     }
   }
 
-  /// The resolution steps, as fractions of the captured size (2560×1600 → 1600×1000 → 1280×800).
-  static let resolutionSteps = [1, 0.625, 0.5]
-  /// Bits per pixel per frame below which a step looks blurry and the next smaller one looks better upscaled.
-  static let bitsPerPixel = 0.04
-  /// Steps smaller than this on their longest side aren't used: below it, upscaling can't bring text back.
-  static let smallestStep = 1280
-
-  /// `width`×`height` at `scale`, even on both sides (encoders want even sizes).
-  static func size(width: Int, height: Int, scale: Double) -> (width: Int, height: Int) {
-    guard scale < 1 else { return (width, height) }
-    return (Int((Double(width) * scale / 2).rounded()) * 2, Int((Double(height) * scale / 2).rounded()) * 2)
-  }
-
-  /// The largest step `bitrate` carries at `fps` frames per second, or the smallest step there is.
-  static func step(for bitrate: Int, width: Int, height: Int, fps: Int) -> Double {
-    let usable = resolutionSteps.filter { $0 == 1 || Double(max(width, height)) * $0 >= Double(smallestStep) }
-    return usable.first { scale in
-      let (w, h) = size(width: width, height: height, scale: scale)
-      return Double(w * h * max(fps, 1)) * bitsPerPixel <= Double(bitrate)
-    } ?? usable.last ?? 1
-  }
-
   public struct PairingRequest: Sendable, Identifiable {
     public var id: String { fingerprint }
     public let deviceName: String
@@ -173,15 +151,12 @@ public final class RemoteHost: @unchecked Sendable {
     var sentOrder: [UInt32] = []
     var resentPackets = 0
     var lastDecrease: UInt64 = 0
-    /// The resolution step in use (`resolutionSteps`), the captured size it applies to, and the seconds the bitrate
-    /// has had room for the next larger step.
-    var scale = 1.0
+    /// The resolution step, the captured size it applies to, and this second's frames given to the encoder and
+    /// put out by it (rate control drops frames when the bitrate can't carry the picture).
+    var ladder = ResolutionLadder()
     var captureSize: (width: Int, height: Int)?
-    var roomySeconds = 0
-    /// Frames captured this second, and the last five seconds' counts: a still window sends a frame now and then and
-    /// each can take many bits, so the step follows the frame rate the content actually has.
-    var capturedFrames = 0
-    var recentFrameRates: [Int] = []
+    var submittedFrames = 0
+    var encodedFrames = 0
     let scaler = FrameScaler()
     lazy var pacer = DatagramPacer { [weak self] packet in self?.lock.withLock({ self?.connection })?.sendDatagram(packet) }
     /// Another session's link this one now only forwards from (the viewer moved there).
@@ -342,20 +317,13 @@ public final class RemoteHost: @unchecked Sendable {
     }
 
     func encode(_ captured: VideoFrame, codec: VideoCodec, fps: Int) {
-      lock.withLock {
-        capturedFrames += 1
-        if encoder == nil {
-          // Start below the ceiling and climb: a first burst at full rate was lost on Wi-Fi.
-          if bitrate == 0 { bitrate = min(host.configuration.bitrate, 8_000_000) }
-          if host.configuration.scalesResolution {
-            scale = RemoteHost.step(for: bitrate, width: captured.width, height: captured.height, fps: fps)
-          }
-        }
-      }
+      lock.withLock { submittedFrames += 1 }
       let frame = scaled(captured)
       lock.lock()
       if closed { lock.unlock(); return }
       if encoder == nil {
+        // Start below the ceiling and climb: a first burst at full rate was lost on Wi-Fi.
+        if bitrate == 0 { bitrate = min(host.configuration.bitrate, 8_000_000) }
         let settings = EncoderSettings(
           codec: codec, width: frame.width, height: frame.height, fps: fps, bitrate: bitrate)
         encoder = try? host.makeEncoder(settings) { [weak self] encoded in self?.sendFrame(encoded) }
@@ -378,6 +346,7 @@ public final class RemoteHost: @unchecked Sendable {
 
     func sendFrame(_ frame: EncodedFrame) {
       lock.withLock {
+        encodedFrames += 1
         if frame.isKeyframe { ltrTokens = [:] }
         if let token = frame.ltrToken {
           ltrTokens[frame.index] = token
@@ -404,9 +373,9 @@ public final class RemoteHost: @unchecked Sendable {
     func scaled(_ frame: VideoFrame) -> VideoFrame {
       let scale = lock.withLock { () -> Double in
         captureSize = (frame.width, frame.height)
-        return self.scale
+        return ladder.scale
       }
-      let (width, height) = RemoteHost.size(width: frame.width, height: frame.height, scale: scale)
+      let (width, height) = ResolutionLadder.size(width: frame.width, height: frame.height, scale: scale)
       return scaler.scale(frame, width: width, height: height)
     }
 
@@ -458,10 +427,8 @@ public final class RemoteHost: @unchecked Sendable {
     /// 3% loss and 40 ms) raise it by 15%, up to the configured bitrate. Parity covers the loss that remains: 10% plus
     /// twice the loss rate, at most 35%.
     ///
-    /// The bitrate also picks the resolution (`resolutionSteps`): below what the current step needs at the content's
-    /// frame rate (`bitsPerPixel`), the next frame is a step smaller; with a quarter more than the next larger step
-    /// needs for four seconds in a row, one step larger. Each change is a new encoder session, so a keyframe, and is
-    /// announced with `streamStarted`.
+    /// When the encoder can't keep up at this bitrate, the picture also gets smaller (`ResolutionLadder`). Each change
+    /// is a new encoder session, so a keyframe, and is announced with `streamStarted`.
     func adapt(to report: LossReport) {
       let now = Clock.now()
       let queue = Int(report.queueDelayMs)
@@ -501,34 +468,21 @@ public final class RemoteHost: @unchecked Sendable {
           parity * 100))
     }
 
-    /// Moves `scale` a step when the bitrate calls for it (under `lock`, once a second).
+    /// Moves the resolution a step when the encoder goes hungry or has room again (under `lock`, once a second).
     private func stepResolution() {
-      recentFrameRates.append(capturedFrames)
-      capturedFrames = 0
-      if recentFrameRates.count > 5 { recentFrameRates.removeFirst() }
-      guard host.configuration.scalesResolution, let size = captureSize else { return }
-      let fps = min(max(recentFrameRates.max() ?? 0, 15), Int(streamInfo?.fps ?? 60))
-      let fits = RemoteHost.step(for: bitrate, width: size.width, height: size.height, fps: fps)
-      let roomy = RemoteHost.step(for: bitrate * 4 / 5, width: size.width, height: size.height, fps: fps)
-      let old = scale
-      if fits < scale {
-        scale = fits
-        roomySeconds = 0
-      } else if roomy > scale {
-        roomySeconds += 1
-        if roomySeconds >= 4, let larger = RemoteHost.resolutionSteps.last(where: { $0 > scale }) {
-          scale = larger
-          roomySeconds = 0
-        }
-      } else {
-        roomySeconds = 0
-      }
-      if scale != old {
-        let (w, h) = RemoteHost.size(width: size.width, height: size.height, scale: scale)
-        remoteLog(
-          "host",
-          String(format: "%.1f Mbps at %d fps: resolution %d×%d", Double(bitrate) / 1_000_000, fps, w, h))
-      }
+      let (submitted, encoded) = (submittedFrames, encodedFrames)
+      submittedFrames = 0
+      encodedFrames = 0
+      guard host.configuration.scalesResolution, let size = captureSize,
+        let scale = ladder.second(
+          bitrate: bitrate, submitted: submitted, encoded: encoded, width: size.width, height: size.height)
+      else { return }
+      let (w, h) = ResolutionLadder.size(width: size.width, height: size.height, scale: scale)
+      remoteLog(
+        "host",
+        String(
+          format: "%.1f Mbps, %d of %d frames encoded: resolution %d×%d", Double(bitrate) / 1_000_000, encoded,
+          submitted, w, h))
     }
 
     func send(_ message: ControlMessage) {
