@@ -14,6 +14,20 @@ public enum LoopbackTransport {
     viewer.peer = host
     return (host, viewer)
   }
+
+  /// The link fails under both ends (as an unplugged cable can).
+  public static func fail(_ connection: any Connection) {
+    guard let c = connection as? LoopbackConnection else { return }
+    c.fail("link down")
+    c.peer?.fail("link down")
+  }
+
+  /// The link goes silent without failing (as an unplugged cable usually does: the connection just waits).
+  public static func cut(_ connection: any Connection) {
+    guard let c = connection as? LoopbackConnection else { return }
+    c.isCut = true
+    c.peer?.isCut = true
+  }
 }
 
 final class LoopbackConnection: Connection, @unchecked Sendable {
@@ -40,7 +54,18 @@ final class LoopbackConnection: Connection, @unchecked Sendable {
     }
   }
 
+  nonisolated(unsafe) var isCut = false
+
+  func fail(_ reason: String) {
+    queue.async { [self] in
+      guard !closed else { return }
+      closed = true
+      onEvent?(.closed(reason))
+    }
+  }
+
   fileprivate func deliver(_ event: ConnectionEvent) {
+    if isCut, case .closed = event {} else if isCut { return }
     queue.async { [self] in
       guard !closed else { return }
       if let onEvent { onEvent(event) } else { pending.append(event) }
