@@ -68,9 +68,10 @@ struct WindowTests {
     }
   }
 
-  /// A web page in an inactive app ignores clicks (each is a first click that only focuses the window) and runs no
-  /// hover: background input does nothing there, as in Safari. Controlling like a local mouse (focus the window,
-  /// then the real pointer) makes both work. It takes the focus and the pointer, so the test gives them back.
+  /// A web page in an inactive app ignores raw clicks (each is a first click that only focuses the window) and runs
+  /// no hover, as in Safari. In the background its elements are pressed through Accessibility instead; controlling
+  /// like a local mouse (focus the window, then the real pointer) also hovers. That takes the focus and the
+  /// pointer, so the test gives them back.
   @Test func webContentNeedsTheLocalMouse() async throws {
     let front = NSWorkspace.shared.frontmostApplication
     let saved = CGEvent(source: nil)?.location
@@ -85,13 +86,17 @@ struct WindowTests {
       x: window.frame.minX, y: window.frame.minY, width: window.frame.width, height: window.frame.height,
       displayID: CGMainDisplayID(), processID: window.processID, windowID: window.id)
 
+    // In the background the page's button is pressed through Accessibility: clicked, without focus or the pointer,
+    // and nothing hovers.
     let background = MacInputInjector()
     for event in [
       InputEvent.pointerMove(x: 0.5, y: 0.5), .pointerButton(.left, down: true, x: 0.5, y: 0.5, clicks: 1),
       .pointerButton(.left, down: false, x: 0.5, y: 0.5, clicks: 1),
     ] { background.inject(event, into: geometry) }
-    try? await Task.sleep(for: .milliseconds(500))
-    #expect(!target.lines.contains("web click"))
+    #expect(await waitUntil(3) { target.lines.contains("web click") })
+    #expect(!target.lines.contains("web hover"))
+    #expect(!target.lines.contains("activated"))
+    #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == front?.processIdentifier)
 
     let local = MacInputInjector()
     local.controlsLikeLocalMouse = true
@@ -102,9 +107,10 @@ struct WindowTests {
       try? await Task.sleep(for: .milliseconds(16))
     }
     #expect(await waitUntil(3) { target.lines.contains("web hover") })
+    let clicks = target.lines.filter { $0 == "web click" }.count
     local.inject(.pointerButton(.left, down: true, x: 0.5, y: 0.5, clicks: 1), into: geometry)
     local.inject(.pointerButton(.left, down: false, x: 0.5, y: 0.5, clicks: 1), into: geometry)
-    #expect(await waitUntil(3) { target.lines.contains("web click") })
+    #expect(await waitUntil(3) { target.lines.filter { $0 == "web click" }.count > clicks })
     // Give the focus back before the next test looks at which app is in front.
     front?.activate()
     _ = await waitUntil(3) { NSWorkspace.shared.frontmostApplication?.processIdentifier == front?.processIdentifier }
@@ -136,7 +142,8 @@ struct WindowTests {
       #expect(abs(y - window.frame.height / 2) < 30)
     }
     #expect(lines.filter { $0 == "up" }.count == 1)
-    #expect(lines.filter { $0 == "key a" }.count == 1)
+    // The A key position, whatever the layout ("a", or "ф" with a Russian one).
+    #expect(lines.filter { $0.hasPrefix("key ") && $0 != "key hi" }.count == 1)
     #expect(lines.contains { $0.hasPrefix("scroll") })
     // The user's frontmost app stays frontmost; the target never activates.
     #expect(!lines.contains("activated"))

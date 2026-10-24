@@ -179,6 +179,11 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
   private var target: (id: UInt32, frame: CGRect)?
   private var keyWindow: (pid: Int32, window: UInt32)?
   private var clickGroup: Int64 = 0
+  /// A left click on a web page's element, pressed through Accessibility when the button comes up: a page in an
+  /// inactive app ignores raw clicks (each is a first click), and this needs neither focus nor the pointer, as
+  /// Claude's computer use does it. Moving before the button comes up turns it back into a raw drag.
+  private var pendingPress: (element: AXUIElement, at: CGPoint, window: (id: UInt32, frame: CGRect)?)?
+  private var woken: Int32?
 
   public init() {}
 
@@ -190,19 +195,50 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
     case .pointerMove(let x, let y):
       let p = point(geometry, x, y)
       lastPoint = p
+      if let pending = pendingPress, hypot(p.x - pending.at.x, p.y - pending.at.y) > 6 {
+        // A drag after all: press the button where it went down, then carry on raw.
+        pendingPress = nil
+        postMouse(.mouseMoved, at: pending.at, button: .left, clicks: 0, pid: pid, window: pending.window, subtype: 3)
+        postMouse(.leftMouseDown, at: pending.at, button: .left, clicks: 1, pid: pid, window: pending.window, subtype: 3)
+      } else if pendingPress != nil {
+        return
+      }
       let type: CGEventType =
         buttons.contains(.left) ? .leftMouseDragged : buttons.contains(.right) ? .rightMouseDragged
         : buttons.contains(.middle) ? .otherMouseDragged : .mouseMoved
+      if woken != pid {
+        // Wake the app's accessibility tree ahead of the first click (WebKit builds it in the background).
+        woken = pid
+        DispatchQueue.global(qos: .userInitiated).async { Self.wake(pid) }
+      }
+      if let pending = pendingPress {
+        guard hypot(p.x - pending.at.x, p.y - pending.at.y) > 6 else { return }
+        // A drag after all: press the button where it went down, then carry on raw.
+        pendingPress = nil
+        postMouse(.mouseMoved, at: pending.at, button: .left, clicks: 0, pid: pid, window: pending.window, subtype: 3)
+        postMouse(.leftMouseDown, at: pending.at, button: .left, clicks: 1, pid: pid, window: pending.window, subtype: 3)
+      }
       // Moves keep the window found at the last click; looking it up per move would cost too much.
       let window = target ?? fallbackTarget(geometry)
       postMouse(type, at: p, button: buttons.first ?? .left, clicks: 0, pid: pid, window: window, subtype: 0)
     case .pointerButton(let button, let down, let x, let y, let clicks):
       let p = point(geometry, x, y)
       lastPoint = p
+      if !down, button == .left, let pending = pendingPress {
+        pendingPress = nil
+        buttons.remove(button)
+        Self.press(pending.element)
+        return
+      }
       if down {
         target = Self.window(of: pid, at: p) ?? fallbackTarget(geometry)
         clickGroup = Int64(Clock.now() & 0x7FFF_FFFF)
         if let target { makeKey(pid: pid, window: target.id) }
+        if button == .left, clicks <= 1, let element = Self.webElement(of: pid, at: p) {
+          pendingPress = (element, p, target)
+          buttons.insert(button)
+          return
+        }
         // AppKit hit-tests a background window's mouse down where the last move put the pointer.
         postMouse(.mouseMoved, at: p, button: button, clicks: 0, pid: pid, window: target, subtype: 3)
         buttons.insert(button)
@@ -324,6 +360,81 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
     let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
     guard let boundsDict = info.first?[kCGWindowBounds as String] as? NSDictionary else { return nil }
     return CGRect(dictionaryRepresentation: boundsDict)
+  }
+
+  /// The pressable element (a link, button, field, or anything the page made clickable) under `point`, when it's in
+  /// a web page; nil elsewhere, where raw clicks work.
+  static func webElement(of pid: Int32, at point: CGPoint) -> AXUIElement? {
+    let app = AXUIElementCreateApplication(pid)
+    var hit: AXUIElement?
+    // WebKit builds its accessibility tree when first asked, in the background: the first hit tests fail or find only
+    // the empty page. Until an app has answered properly once, wake it and wait a little (about 0.2 s, once).
+    let awake = awakeLock.withLock { awakeApps.contains(pid) }
+    for attempt in 0..<(awake ? 1 : 4) {
+      hit = nil
+      if attempt > 0 { usleep(60_000) }
+      guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let found = hit
+      else {
+        wake(pid)
+        continue
+      }
+      if !awake, string(found, kAXRoleAttribute) == "AXWebArea" { continue }
+      break
+    }
+    guard let hit else { return nil }
+    awakeLock.withLock { _ = awakeApps.insert(pid) }
+    var pressable: AXUIElement?
+    var element: AXUIElement? = hit
+    for _ in 0..<40 {
+      guard let current = element else { break }
+      let role = string(current, kAXRoleAttribute)
+      if role == "AXWebArea" { return pressable }
+      if pressable == nil, isPressable(current, role: role) { pressable = current }
+      element = parent(current)
+    }
+    return nil
+  }
+
+  /// Apps whose accessibility tree has answered a hit test.
+  private static let awakeLock = NSLock()
+  nonisolated(unsafe) private static var awakeApps: Set<Int32> = []
+
+  /// Asks for the app's windows, which makes WebKit start building its accessibility tree.
+  static func wake(_ pid: Int32) {
+    var windows: CFTypeRef?
+    AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &windows)
+  }
+
+  private static func isPressable(_ element: AXUIElement, role: String?) -> Bool {
+    if let role, editableRoles.contains(role) { return true }
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(element, &names) == .success, let names = names as? [String] else { return false }
+    return names.contains(kAXPressAction as String)
+  }
+
+  private static let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+  /// Clicks the element: a text field takes the focus (so typing goes there), anything else is pressed.
+  static func press(_ element: AXUIElement) {
+    if let role = string(element, kAXRoleAttribute), editableRoles.contains(role) {
+      AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    } else {
+      AXUIElementPerformAction(element, kAXPressAction as CFString)
+    }
+  }
+
+  private static func string(_ element: AXUIElement, _ attribute: String) -> String? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+    return value as? String
+  }
+
+  private static func parent(_ element: AXUIElement) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &value) == .success, let value,
+      CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { return nil }
+    return (value as! AXUIElement)
   }
 
   /// Brings the window in front of the app's others and every other app's (Accessibility's raise).
