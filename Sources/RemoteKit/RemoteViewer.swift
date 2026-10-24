@@ -157,6 +157,9 @@ public final class RemoteViewer: @unchecked Sendable {
         self.statsStart = now
         return self.stats
       }
+      remoteLog(
+        "viewer",
+        "\(snapshot.framesPerSecond) fps \(snapshot.bitsPerSecond / 1000) kbps rtt \(snapshot.roundTrip.map { String(format: "%.1f", $0) } ?? "-") ms lost \(snapshot.lostFrames)")
       self.onStats?(snapshot)
     }
     pingTimer = timer

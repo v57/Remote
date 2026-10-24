@@ -256,9 +256,36 @@ final class QUICConnection: Connection, @unchecked Sendable {
 
   // MARK: Datagrams
 
+  // MARK: Debug counters (REMOTE_DEBUG): datagrams per second each way, to tell sender drops from network loss.
+
+  private var sentDatagrams = 0
+  private var failedDatagrams = 0
+  private var receivedDatagrams = 0
+  private var countersTimer: DispatchSourceTimer?
+
+  private func startCounters() {
+    guard debugTransport, countersTimer == nil else { return }
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + 1, repeating: 1)
+    timer.setEventHandler { [weak self] in
+      guard let self else { return }
+      if self.sentDatagrams + self.receivedDatagrams > 0 {
+        transportLog(
+          "\(self.isServer ? "server" : "client") datagrams/s sent \(self.sentDatagrams) failed \(self.failedDatagrams) received \(self.receivedDatagrams)")
+      }
+      self.sentDatagrams = 0
+      self.failedDatagrams = 0
+      self.receivedDatagrams = 0
+    }
+    timer.resume()
+    countersTimer = timer
+  }
+
   private func receiveDatagrams() {
+    startCounters()
     datagrams?.receiveMessage { [weak self] data, _, _, error in
       guard let self else { return }
+      if debugTransport { self.receivedDatagrams += 1 }
       if let data, data != QUICTransport.datagramMagic { self.onEvent?(.datagram(data)) }
       if error == nil { self.receiveDatagrams() }
     }
@@ -266,7 +293,11 @@ final class QUICConnection: Connection, @unchecked Sendable {
 
   func sendDatagram(_ data: Data) {
     queue.async { [self] in
-      datagrams?.send(content: data, completion: .idempotent)
+      guard debugTransport else { return datagrams?.send(content: data, completion: .idempotent) ?? () }
+      sentDatagrams += 1
+      datagrams?.send(content: data, completion: .contentProcessed { [weak self] error in
+        if error != nil { self?.failedDatagrams += 1 }
+      })
     }
   }
 
@@ -288,6 +319,7 @@ final class QUICConnection: Connection, @unchecked Sendable {
       }
     }
     closed = true
+    countersTimer?.cancel()
     stream?.cancel()
     datagrams?.cancel()
     group?.cancel()
