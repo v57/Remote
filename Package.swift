@@ -28,7 +28,9 @@ let package = Package(
   ],
   dependencies: [v57("Component")],
   targets: [
-    .target(name: "RemoteCore", swiftSettings: library),
+    // Reed-Solomon's inner loop in C: fast even in Debug builds.
+    .target(name: "RemoteFECKernel"),
+    .target(name: "RemoteCore", dependencies: ["RemoteFECKernel"], swiftSettings: library),
     .target(name: "RemoteTransport", dependencies: ["RemoteCore"], swiftSettings: library),
     // Private macOS interfaces (virtual displays, SkyLight input), Objective-C so their declarations can be written down.
     .target(name: "RemoteMacPrivate"),

@@ -89,9 +89,20 @@ public struct EncoderSettings: Sendable, Equatable {
   }
 }
 
+/// What the next encoded frame must be.
+public enum EncodeRequest: Sendable, Equatable {
+  case normal
+  case keyframe
+  /// Decodable after a loss: references a long-term reference the viewer acknowledged (a keyframe when the encoder
+  /// has none).
+  case recovery
+}
+
 public protocol VideoEncoder: AnyObject, Sendable {
   var settings: EncoderSettings { get }
-  func encode(_ frame: VideoFrame, forceKeyframe: Bool)
+  func encode(_ frame: VideoFrame, request: EncodeRequest)
+  /// The viewer decoded the frame carrying this long-term reference token.
+  func acknowledge(ltrToken: UInt32)
   func setBitrate(_ bitrate: Int)
   func invalidate()
 }

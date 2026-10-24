@@ -15,7 +15,8 @@ public enum Role: UInt8, Sendable {
 }
 
 public struct Hello: Sendable, Equatable {
-  public static let protocolVersion: UInt16 = 1
+  /// 2: video datagrams with FEC (kind 0x02), LTR acknowledgements, loss reports and link addresses.
+  public static let protocolVersion: UInt16 = 2
 
   public var version: UInt16
   public var role: Role
@@ -90,11 +91,65 @@ public enum InputEvent: Sendable, Equatable {
   case text(String)
 }
 
+public struct LossReport: Sendable, Equatable {
+  /// Video shards that should have arrived, and those that did.
+  public var expectedShards: UInt32
+  public var receivedShards: UInt32
+  /// Frames rebuilt from parity, and frames lost anyway.
+  public var repairedFrames: UInt16
+  public var lostFrames: UInt16
+  /// The latest round trip of the control stream in milliseconds (0 when unknown).
+  public var roundTripMs: UInt16
+  /// How much longer than usual frames took to arrive over the last second (median, milliseconds): frame arrival
+  /// time less capture time, against its lowest value in the last ten seconds. It grows when the link queues, and is
+  /// steadier than the round trip, which swings by 100 ms on Wi-Fi even when idle.
+  public var queueDelayMs: UInt16
+
+  public init(
+    expectedShards: UInt32, receivedShards: UInt32, repairedFrames: UInt16, lostFrames: UInt16, roundTripMs: UInt16 = 0,
+    queueDelayMs: UInt16 = 0
+  ) {
+    self.expectedShards = expectedShards
+    self.receivedShards = receivedShards
+    self.repairedFrames = repairedFrames
+    self.lostFrames = lostFrames
+    self.roundTripMs = roundTripMs
+    self.queueDelayMs = queueDelayMs
+  }
+
+  /// The share of shards lost, 0...1.
+  public var lossRate: Double {
+    expectedShards == 0 ? 0 : max(0, Double(expectedShards) - Double(receivedShards)) / Double(expectedShards)
+  }
+}
+
+public struct HostLinks: Sendable, Equatable {
+  /// The UDP port the host listens on.
+  public var port: UInt16
+  /// Link-local IPv6 addresses of the host's wired interfaces, without a scope (the viewer adds its own interface).
+  public var addresses: [String]
+
+  public init(port: UInt16, addresses: [String]) {
+    self.port = port
+    self.addresses = addresses
+  }
+}
+
 public enum ControlMessage: Sendable, Equatable {
   case hello(Hello)
   case pairing(PairingState)
   case streamStarted(StreamInfo)
+  /// The viewer lost a frame: the host sends a recovery point (a refresh from an acknowledged long-term reference
+  /// when it has one, otherwise a keyframe).
   case requestKeyframe
+  /// The viewer has the long-term reference carried by this frame (its index; the host maps it to the encoder's
+  /// token, and ignores frames from before its latest keyframe).
+  case ackLTR(UInt32)
+  /// What the viewer received over the last second, so the host can tune error correction.
+  case lossReport(LossReport)
+  /// The host's addresses on wired links (link-local IPv6, such as the USB link to an iPad), for a viewer that is
+  /// connected over Wi-Fi to move to the cable.
+  case links(HostLinks)
   case input(InputEvent)
   case ping(UInt64)
   case pong(UInt64)
@@ -169,7 +224,7 @@ public struct WireReader {
 
 extension ControlMessage {
   enum Tag: UInt8 {
-    case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye
+    case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links
   }
 
   public func encoded() -> Data {
@@ -200,6 +255,22 @@ extension ControlMessage {
       w.u32(s.bitrate)
     case .requestKeyframe:
       w.u8(Tag.requestKeyframe.rawValue)
+    case .ackLTR(let token):
+      w.u8(Tag.ackLTR.rawValue)
+      w.u32(token)
+    case .lossReport(let report):
+      w.u8(Tag.lossReport.rawValue)
+      w.u32(report.expectedShards)
+      w.u32(report.receivedShards)
+      w.u16(report.repairedFrames)
+      w.u16(report.lostFrames)
+      w.u16(report.roundTripMs)
+      w.u16(report.queueDelayMs)
+    case .links(let links):
+      w.u8(Tag.links.rawValue)
+      w.u16(links.port)
+      w.u8(UInt8(min(links.addresses.count, 255)))
+      for a in links.addresses.prefix(255) { w.string(a) }
     case .input(let e):
       w.u8(Tag.input.rawValue)
       e.encode(into: &w)
@@ -242,6 +313,18 @@ extension ControlMessage {
       self = .streamStarted(
         StreamInfo(codec: codec, width: try r.u16(), height: try r.u16(), fps: try r.u8(), bitrate: try r.u32()))
     case .requestKeyframe: self = .requestKeyframe
+    case .ackLTR: self = .ackLTR(try r.u32())
+    case .lossReport:
+      self = .lossReport(
+        LossReport(
+          expectedShards: try r.u32(), receivedShards: try r.u32(), repairedFrames: try r.u16(), lostFrames: try r.u16(),
+          roundTripMs: try r.u16(), queueDelayMs: try r.u16()))
+    case .links:
+      let port = try r.u16()
+      let count = Int(try r.u8())
+      var addresses: [String] = []
+      for _ in 0..<count { addresses.append(try r.string()) }
+      self = .links(HostLinks(port: port, addresses: addresses))
     case .input: self = .input(try InputEvent(from: &r))
     case .ping: self = .ping(try r.u64())
     case .pong: self = .pong(try r.u64())

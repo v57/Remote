@@ -11,6 +11,9 @@ import Testing
       .pairing(.denied),
       .streamStarted(StreamInfo(codec: .hevc, width: 2560, height: 1600, fps: 60, bitrate: 20_000_000)),
       .requestKeyframe,
+      .ackLTR(0xDEAD_BEEF),
+      .lossReport(LossReport(expectedShards: 2400, receivedShards: 2310, repairedFrames: 12, lostFrames: 1, roundTripMs: 23, queueDelayMs: 7)),
+      .links(HostLinks(port: 47_990, addresses: ["fe80::4c0:5295:f203:29b7", "fe80::1"])),
       .input(.pointerMove(x: 0.25, y: 0.75)),
       .input(.pointerButton(.right, down: true, x: 0.5, y: 0.5, clicks: 2)),
       .input(.scroll(dx: -3.5, dy: 12, continuous: true)),
@@ -115,5 +118,83 @@ import Testing
     let packets = MediaPacket.packetize(frame(0, key: true, size: 2000), maxDatagramSize: 1200)
     for p in packets + packets { a.receive(p, now: 0) }
     #expect(sink.frames.count == 1)
+  }
+}
+
+@Suite struct FECTests {
+  func shards(_ k: Int, size: Int, seed: Int) -> [[UInt8]] {
+    (0..<k).map { i in (0..<size).map { UInt8(truncatingIfNeeded: ($0 &* 131) ^ (i &* 7919) ^ seed) } }
+  }
+
+  @Test func rebuildsFromAnyKShards() {
+    var rng = SystemRandomNumberGenerator()
+    for (k, m) in [(1, 1), (5, 2), (10, 4), (64, 13), (200, 55)] {
+      let data = shards(k, size: 97, seed: k)
+      let all = data + ReedSolomon.parity(for: data, count: m)
+      var received: [[UInt8]?] = all
+      for i in Array(all.indices).shuffled(using: &rng).prefix(m) { received[i] = nil }
+      #expect(ReedSolomon.reconstruct(received, dataCount: k) == data)
+      var tooFew = received
+      if let first = tooFew.firstIndex(where: { $0 != nil }) { tooFew[first] = nil }
+      #expect(ReedSolomon.reconstruct(tooFew, dataCount: k) == nil)
+    }
+  }
+
+  @Test func repairsLostShardsOfAFrame() {
+    let (a, sink) = FrameAssemblerTests().assembler()
+    let f = FrameAssemblerTests().frame(0, key: true, size: 20_000)
+    var packets = MediaPacket.packetize(f, maxDatagramSize: 1200, parity: 0.25)
+    #expect(packets.count == 18 + 5)
+    packets.remove(at: 3)
+    packets.remove(at: 7)
+    packets.remove(at: 0)
+    for p in packets { a.receive(p, now: 0) }
+    #expect(sink.frames == [f])
+    #expect(a.repairedFrames == 1)
+    #expect(a.lostFrames == 0)
+  }
+
+  @Test func splitsLargeFramesIntoBlocks() {
+    let (a, sink) = FrameAssemblerTests().assembler()
+    let f = FrameAssemblerTests().frame(0, key: true, size: 300_000)
+    let packets = MediaPacket.packetize(f, maxDatagramSize: 1200, parity: 0.1)
+    #expect(packets.allSatisfy { $0.count == 1200 })
+    // 255 data shards in 4 blocks of 63 or 64, each with 7 parity shards; drop 7 from every block.
+    #expect(packets.count == 255 + 4 * 7)
+    var byBlock: [UInt8: [Data]] = [:]
+    for p in packets { byBlock[p[18], default: []].append(p) }
+    let kept = byBlock.keys.sorted().flatMap { Array(byBlock[$0]!.dropFirst(7)) }
+    for p in kept.shuffled() { a.receive(p, now: 0) }
+    #expect(sink.frames == [f])
+  }
+
+  @Test func refreshFrameRecoversWithoutAKeyframe() {
+    let (a, sink) = FrameAssemblerTests().assembler()
+    let t = FrameAssemblerTests()
+    for p in MediaPacket.packetize(t.frame(0, key: true, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 0) }
+    var lost = MediaPacket.packetize(t.frame(1, key: false, size: 3000), maxDatagramSize: 1200)
+    lost.removeFirst()
+    for p in lost { a.receive(p, now: 1) }
+    for i in 2...3 as ClosedRange<UInt32> {
+      for p in MediaPacket.packetize(t.frame(i, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 2) }
+    }
+    #expect(a.lostFrames == 1)
+    var refresh = t.frame(4, key: false, size: 500)
+    refresh.isRefresh = true
+    refresh.ltrToken = 9
+    for p in MediaPacket.packetize(refresh, maxDatagramSize: 1200) { a.receive(p, now: 3) }
+    for p in MediaPacket.packetize(t.frame(5, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 4) }
+    #expect(sink.frames.map(\.index) == [0, 4, 5])
+    #expect(sink.frames[1].ltrToken == 9 && sink.frames[1].isRefresh)
+  }
+
+  @Test func parityIsFastEnough() {
+    // A 64-shard block with 20% parity, about what one 60 fps frame at 40 Mbps needs.
+    let data = shards(64, size: 1177, seed: 1)
+    let start = DispatchTime.now().uptimeNanoseconds
+    for _ in 0..<20 { _ = ReedSolomon.parity(for: data, count: 13) }
+    let perBlock = Double(DispatchTime.now().uptimeNanoseconds - start) / 20 / 1_000_000
+    print("parity per 64-shard block: \(perBlock) ms")
+    #expect(perBlock < 5)
   }
 }

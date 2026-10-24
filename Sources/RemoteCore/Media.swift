@@ -7,16 +7,29 @@ public struct EncodedFrame: Sendable, Equatable {
   public var time: UInt64
   public var codec: VideoCodec
   public var isKeyframe: Bool
+  /// Encoded against a long-term reference the viewer acknowledged instead of the frame before it: decodable after a
+  /// loss, like a keyframe but a fraction of its size.
+  public var isRefresh: Bool
+  /// A long-term reference the viewer should acknowledge once it has decoded this frame.
+  public var ltrToken: UInt32?
   /// Parameter sets (VPS/SPS/PPS, or the AV1 sequence header) on keyframes, so a decoder can start there.
   public var parameterSets: [Data]
   /// The sample data, length-prefixed NAL units as VideoToolbox writes them.
   public var data: Data
 
-  public init(index: UInt32, time: UInt64, codec: VideoCodec, isKeyframe: Bool, parameterSets: [Data] = [], data: Data) {
+  /// Decodable without the frames before it.
+  public var isRecoveryPoint: Bool { isKeyframe || isRefresh }
+
+  public init(
+    index: UInt32, time: UInt64, codec: VideoCodec, isKeyframe: Bool, isRefresh: Bool = false, ltrToken: UInt32? = nil,
+    parameterSets: [Data] = [], data: Data
+  ) {
     self.index = index
     self.time = time
     self.codec = codec
     self.isKeyframe = isKeyframe
+    self.isRefresh = isRefresh
+    self.ltrToken = ltrToken
     self.parameterSets = parameterSets
     self.data = data
   }
@@ -29,57 +42,139 @@ public enum Clock {
 
 // MARK: - Datagrams
 
-/// Splits encoded frames into datagrams.
+/// Splits encoded frames into datagrams with forward error correction.
 ///
-/// Header (little-endian, 18 bytes): kind `0x01`, flags (bit 0 keyframe), frame index u32, fragment index u16,
-/// fragment count u16, capture time u64. The frame body (codec, parameter sets, data) is split across fragments.
-/// Forward error correction slots in here later; today a lost fragment loses the frame.
+/// The frame body (codec, LTR token, parameter sets, data) is cut into equal shards that fill a datagram. Shards are
+/// grouped into blocks of at most `maxDataShards`, and each block gets Reed-Solomon parity shards, so any `k` of a
+/// block's `k + m` shards rebuild it.
+///
+/// Header (little-endian, 23 bytes): kind `0x02`, flags (bit 0 keyframe, bit 1 refresh), frame index u32, capture
+/// time u64, body length u32, block u8, block count u8, shard u8 (data first, then parity), data shards u8, parity
+/// shards u8. The shard size is the datagram's length less the header; how shards split into blocks follows from the
+/// body length, so the receiver knows where each block goes.
 public enum MediaPacket {
-  public static let videoKind: UInt8 = 0x01
-  public static let headerSize = 18
+  public static let videoKind: UInt8 = 0x02
+  public static let headerSize = 23
+  public static let maxDataShards = 64
 
-  public static func packetize(_ frame: EncodedFrame, maxDatagramSize: Int) -> [Data] {
+  /// `parity` is the share of parity shards per block (0.2 adds one parity shard per five data shards, at least one).
+  public static func packetize(_ frame: EncodedFrame, maxDatagramSize: Int, parity: Double = 0) -> [Data] {
+    let payload = [UInt8](body(of: frame))
+    let shardSize = max(1, maxDatagramSize - headerSize)
+    let shardCount = max(1, (payload.count + shardSize - 1) / shardSize)
+    let blocks = layout(shardCount: shardCount)
+    precondition(blocks.count <= 255, "frame too large to packetize")
+    var packets: [Data] = []
+    packets.reserveCapacity(shardCount + blocks.count * 2)
+    for (b, block) in blocks.enumerated() {
+      let data: [[UInt8]] = (block.first..<block.first + block.count).map { shard in
+        let start = shard * shardSize
+        var piece = Array(payload[min(start, payload.count)..<min(start + shardSize, payload.count)])
+        if piece.count < shardSize { piece += [UInt8](repeating: 0, count: shardSize - piece.count) }
+        return piece
+      }
+      // Small frames (most of them) get at least two parity shards: Wi-Fi loses datagrams in short bursts, and one
+      // parity shard left a three-datagram frame as likely to vanish as not.
+      let least = block.count <= 8 ? 2 : 1
+      let m = parity > 0 ? min(255 - block.count, max(least, Int((Double(block.count) * parity).rounded(.up)))) : 0
+      let all = data + ReedSolomon.parity(for: data, count: m)
+      for (i, shard) in all.enumerated() {
+        var w = WireWriter()
+        w.u8(videoKind)
+        w.u8((frame.isKeyframe ? 1 : 0) | (frame.isRefresh ? 2 : 0))
+        w.u32(frame.index)
+        w.u64(frame.time)
+        w.u32(UInt32(payload.count))
+        w.u8(UInt8(b))
+        w.u8(UInt8(blocks.count))
+        w.u8(UInt8(i))
+        w.u8(UInt8(block.count))
+        w.u8(UInt8(m))
+        w.bytes(Data(shard))
+        packets.append(w.data)
+      }
+    }
+    return packets
+  }
+
+  /// Shards split as evenly as possible into blocks of at most `maxDataShards`.
+  static func layout(shardCount: Int) -> [(first: Int, count: Int)] {
+    let blockCount = (shardCount + maxDataShards - 1) / maxDataShards
+    let base = shardCount / blockCount
+    let extra = shardCount % blockCount
+    var first = 0
+    return (0..<blockCount).map { b in
+      let count = base + (b < extra ? 1 : 0)
+      defer { first += count }
+      return (first, count)
+    }
+  }
+
+  static func body(of frame: EncodedFrame) -> Data {
     var body = WireWriter()
     body.u8(frame.codec.rawValue)
+    body.u8(frame.ltrToken == nil ? 0 : 1)
+    if let token = frame.ltrToken { body.u32(token) }
     body.u8(UInt8(frame.parameterSets.count))
     for p in frame.parameterSets {
       body.u16(UInt16(p.count))
       body.bytes(p)
     }
     body.bytes(frame.data)
-    let payload = body.data
-    let chunk = max(1, maxDatagramSize - headerSize)
-    let count = max(1, (payload.count + chunk - 1) / chunk)
-    precondition(count <= Int(UInt16.max), "frame too large to packetize")
-    var packets: [Data] = []
-    packets.reserveCapacity(count)
-    for i in 0..<count {
-      var w = WireWriter()
-      w.u8(videoKind)
-      w.u8(frame.isKeyframe ? 1 : 0)
-      w.u32(frame.index)
-      w.u16(UInt16(i))
-      w.u16(UInt16(count))
-      w.u64(frame.time)
-      let start = payload.startIndex + i * chunk
-      w.bytes(payload[start..<min(start + chunk, payload.endIndex)])
-      packets.append(w.data)
+    return body.data
+  }
+
+  static func frame(from body: Data, index: UInt32, time: UInt64, flags: UInt8) -> EncodedFrame? {
+    var r = WireReader(body)
+    guard let raw = try? r.u8(), let codec = VideoCodec(rawValue: raw), let bodyFlags = try? r.u8() else { return nil }
+    var token: UInt32?
+    if bodyFlags & 1 != 0 { guard let t = try? r.u32() else { return nil }; token = t }
+    guard let n = try? r.u8() else { return nil }
+    var sets: [Data] = []
+    for _ in 0..<n {
+      guard let len = try? r.u16(), let p = try? r.bytes(Int(len)) else { return nil }
+      sets.append(Data(p))
     }
-    return packets
+    return EncodedFrame(
+      index: index, time: time, codec: codec, isKeyframe: flags & 1 != 0, isRefresh: flags & 2 != 0, ltrToken: token,
+      parameterSets: sets, data: Data(r.rest()))
   }
 }
 
-/// Rebuilds frames from datagrams that may arrive late, reordered or not at all.
+/// Rebuilds frames from datagrams that may arrive late, reordered or not at all, repairing lost shards from parity.
 ///
-/// A frame is given up when a fragment of a frame two or more ahead arrives, or after `timeout`. After a loss only
-/// a keyframe is delivered, since later frames reference the lost one; `onLoss` tells the session to ask for one.
+/// A frame is given up when a shard of a frame two or more ahead arrives, or after `timeout`. After a loss only a
+/// recovery point (a keyframe, or a refresh frame that references an acknowledged long-term reference) is
+/// delivered, since later frames reference the lost one; `onLoss` tells the session to ask for one.
 public final class FrameAssembler: @unchecked Sendable {
-  struct Partial {
-    var isKeyframe: Bool
-    var time: UInt64
-    var fragments: [Data?]
+  // Classes, so a datagram updates its frame in place: as structs in the dictionary every datagram copied the
+  // frame's shards, and the iPad fell seconds behind at 20 Mbps.
+  final class Block {
+    let dataCount: Int
+    var shards: [[UInt8]?]
     var received = 0
-    var firstSeen: UInt64
+    var data: [[UInt8]]?
+    init(dataCount: Int, shards: [[UInt8]?]) {
+      self.dataCount = dataCount
+      self.shards = shards
+    }
+  }
+
+  final class Partial {
+    let flags: UInt8
+    let time: UInt64
+    let length: Int
+    var blocks: [Block?]
+    let firstSeen: UInt64
+    var repaired = false
+    var completeBlocks = 0
+    init(flags: UInt8, time: UInt64, length: Int, blocks: [Block?], firstSeen: UInt64) {
+      self.flags = flags
+      self.time = time
+      self.length = length
+      self.blocks = blocks
+      self.firstSeen = firstSeen
+    }
   }
 
   private let lock = NSLock()
@@ -88,12 +183,17 @@ public final class FrameAssembler: @unchecked Sendable {
   private var completed: [UInt32: (frame: EncodedFrame, at: UInt64)] = [:]
   private var lastDelivered: UInt32?
   private var highestSeen: UInt32?
-  private var needsKeyframe = true
+  private var needsRecovery = true
   public let timeout: UInt64
   public private(set) var lostFrames = 0
+  /// Frames that lost shards and were rebuilt from parity.
+  public private(set) var repairedFrames = 0
+  /// Shards that arrived, and shards of the blocks seen so far (counting their parity), for loss statistics.
+  public private(set) var receivedShards = 0
+  public private(set) var expectedShards = 0
 
   public var onFrame: (@Sendable (EncodedFrame) -> Void)?
-  /// A frame was lost, or the assembler is still waiting for a keyframe: ask the host for one.
+  /// A frame was lost, or the assembler is still waiting for a recovery point: ask the host for one.
   public var onLoss: (@Sendable () -> Void)?
 
   public init(timeout: UInt64 = 100_000) { self.timeout = timeout }
@@ -103,36 +203,71 @@ public final class FrameAssembler: @unchecked Sendable {
   public func receive(_ datagram: Data, now: UInt64 = Clock.now()) -> Bool {
     var r = WireReader(datagram)
     guard let kind = try? r.u8(), kind == MediaPacket.videoKind,
-      let flags = try? r.u8(), let index = try? r.u32(), let fragment = try? r.u16(),
-      let count = try? r.u16(), let time = try? r.u64(), count > 0, fragment < count
+      let flags = try? r.u8(), let index = try? r.u32(), let time = try? r.u64(), let length = try? r.u32(),
+      let block = try? r.u8(), let blockCount = try? r.u8(), let shard = try? r.u8(),
+      let dataCount = try? r.u8(), let parityCount = try? r.u8(),
+      blockCount > 0, block < blockCount, dataCount > 0, Int(shard) < Int(dataCount) + Int(parityCount)
     else { return false }
-    let piece = r.rest()
+    let piece = [UInt8](r.rest())
 
     lock.lock()
+    receivedShards += 1
     if let last = lastDelivered, !isNewer(index, than: last) {
       lock.unlock()
       return true  // late duplicate of something already shown
     }
     if highestSeen.map({ isNewer(index, than: $0) }) ?? true { highestSeen = index }
-    var partial = partials[index] ?? Partial(
-      isKeyframe: flags & 1 != 0, time: time, fragments: Array(repeating: nil, count: Int(count)), firstSeen: now)
-    if completed[index] == nil, partial.fragments.count == Int(count), partial.fragments[Int(fragment)] == nil {
-      partial.fragments[Int(fragment)] = piece
-      partial.received += 1
-      partials[index] = partial
-      if partial.received == partial.fragments.count {
-        partials[index] = nil
-        if let frame = Self.decodeBody(index: index, partial: partial) { completed[index] = (frame, now) }
+    if completed[index] == nil, !dropped.contains(index) {
+      let partial: Partial
+      if let existing = partials[index] {
+        partial = existing
+      } else {
+        partial = Partial(
+          flags: flags, time: time, length: Int(length), blocks: Array(repeating: nil, count: Int(blockCount)),
+          firstSeen: now)
+        partials[index] = partial
+      }
+      if partial.blocks.count == Int(blockCount) {
+        let b: Block
+        if let existing = partial.blocks[Int(block)] {
+          b = existing
+        } else {
+          expectedShards += Int(dataCount) + Int(parityCount)
+          b = Block(dataCount: Int(dataCount), shards: Array(repeating: nil, count: Int(dataCount) + Int(parityCount)))
+          partial.blocks[Int(block)] = b
+        }
+        if b.data == nil, b.shards.count == Int(dataCount) + Int(parityCount), b.shards[Int(shard)] == nil {
+          b.shards[Int(shard)] = piece
+          b.received += 1
+          if b.received >= b.dataCount {
+            if (0..<b.dataCount).contains(where: { b.shards[$0] == nil }) { partial.repaired = true }
+            b.data = ReedSolomon.reconstruct(b.shards, dataCount: b.dataCount)
+            b.shards = []
+            partial.completeBlocks += 1
+          }
+        }
+        if partial.completeBlocks == partial.blocks.count {
+          partials[index] = nil
+          // Whole shards at a time (a byte-by-byte join was most of the viewer's time).
+          var body = Data(capacity: partial.length + 2048)
+          for block in partial.blocks { for shard in block!.data! { body.append(contentsOf: shard) } }
+          if body.count > partial.length { body.removeSubrange(partial.length...) }
+          if let frame = MediaPacket.frame(from: body, index: index, time: partial.time, flags: partial.flags) {
+            completed[index] = (frame, now)
+            if partial.repaired { repairedFrames += 1 }
+          }
+        }
       }
     }
     let lost = giveUpOnStalled(now: now)
     let delivered = drain()
-    // Frames that complete while waiting for a keyframe are useless; each one repeats the request (the session
-    // rate-limits it), so a lost keyframe doesn't stall the stream.
+    // Frames that complete while waiting for a recovery point are useless; each one repeats the request (the
+    // session rate-limits it), so a lost recovery frame doesn't stall the stream.
     var waiting = false
-    if needsKeyframe {
+    if needsRecovery {
       let before = completed.count
-      completed = completed.filter { $0.value.frame.isKeyframe }
+      for (other, entry) in completed where !entry.frame.isRecoveryPoint { drop(other) }
+      completed = completed.filter { $0.value.frame.isRecoveryPoint }
       waiting = completed.count < before
     }
     let lossCallback = lost || waiting ? onLoss : nil
@@ -144,16 +279,27 @@ public final class FrameAssembler: @unchecked Sendable {
     return true
   }
 
+  /// Frames given up on: their late shards must not start them again (or count as expected twice).
+  private var dropped: Set<UInt32> = []
+
+  private func drop(_ index: UInt32) {
+    dropped.insert(index)
+    if dropped.count > 512, let highest = highestSeen {
+      dropped = dropped.filter { !isNewer(highest, than: $0 &+ 256) }
+    }
+  }
+
   /// Frames that can no longer complete, and gaps that will never fill, are lost.
   private func giveUpOnStalled(now: UInt64) -> Bool {
     var lost = false
     if let highest = highestSeen {
       for (other, p) in partials where isNewer(highest, than: other &+ 1) || (now > p.firstSeen && now - p.firstSeen > timeout) {
         partials[other] = nil
+        drop(other)
         lost = true
       }
       // The frame after the last shown one never arrived at all.
-      if !needsKeyframe, let last = lastDelivered {
+      if !needsRecovery, let last = lastDelivered {
         let next = last &+ 1
         let waiting = completed[next &+ 1].map { now > $0.at && now - $0.at > timeout } ?? false
         if partials[next] == nil, completed[next] == nil, isNewer(highest, than: next &+ 1) || waiting {
@@ -163,29 +309,45 @@ public final class FrameAssembler: @unchecked Sendable {
     }
     if lost {
       lostFrames += 1
-      needsKeyframe = true
+      needsRecovery = true
     }
     return lost
   }
 
   private func drain() -> [EncodedFrame] {
     var out: [EncodedFrame] = []
-    // The newest complete keyframe resets the chain.
-    if let key = completed.values.map(\.frame).filter(\.isKeyframe)
-      .max(by: { isNewer($1.index, than: $0.index) }),
+    // After a loss, the newest complete recovery point resets the chain.
+    if needsRecovery || lastDelivered == nil,
+      let key = completed.values.map(\.frame).filter(\.isRecoveryPoint).max(by: { isNewer($1.index, than: $0.index) }),
       lastDelivered.map({ isNewer(key.index, than: $0) }) ?? true
     {
       out.append(key)
       lastDelivered = key.index
-      needsKeyframe = false
+      needsRecovery = false
+      for other in partials.keys where !isNewer(other, than: key.index) { drop(other) }
       completed = completed.filter { isNewer($0.key, than: key.index) }
       partials = partials.filter { isNewer($0.key, than: key.index) }
     }
-    while !needsKeyframe, let last = lastDelivered, let next = completed.removeValue(forKey: last &+ 1) {
+    // A keyframe further ahead also resets it (the host restarted the picture).
+    if !needsRecovery, let last = lastDelivered,
+      let key = completed.values.map(\.frame).filter(\.isKeyframe).max(by: { isNewer($1.index, than: $0.index) }),
+      isNewer(key.index, than: last &+ 1)
+    {
+      out.append(key)
+      lastDelivered = key.index
+      completed = completed.filter { isNewer($0.key, than: key.index) }
+      partials = partials.filter { isNewer($0.key, than: key.index) }
+    }
+    while !needsRecovery, let last = lastDelivered, let next = completed.removeValue(forKey: last &+ 1) {
       out.append(next.frame)
       lastDelivered = next.frame.index
     }
     return out
+  }
+
+  /// Deliver nothing more until a recovery point (the decoder failed on a frame, so later ones would fail too).
+  public func requireRecovery() {
+    lock.withLock { needsRecovery = true }
   }
 
   /// Forget everything and wait for a keyframe (after a stream restart).
@@ -195,24 +357,10 @@ public final class FrameAssembler: @unchecked Sendable {
     completed.removeAll()
     lastDelivered = nil
     highestSeen = nil
-    needsKeyframe = true
+    dropped.removeAll()
+    needsRecovery = true
     lock.unlock()
   }
 
   private func isNewer(_ a: UInt32, than b: UInt32) -> Bool { Int32(bitPattern: a &- b) > 0 }
-
-  static func decodeBody(index: UInt32, partial: Partial) -> EncodedFrame? {
-    var body = Data()
-    for f in partial.fragments { guard let f else { return nil }; body.append(f) }
-    var r = WireReader(body)
-    guard let raw = try? r.u8(), let codec = VideoCodec(rawValue: raw), let n = try? r.u8() else { return nil }
-    var sets: [Data] = []
-    for _ in 0..<n {
-      guard let len = try? r.u16(), let p = try? r.bytes(Int(len)) else { return nil }
-      sets.append(Data(p))
-    }
-    return EncodedFrame(
-      index: index, time: partial.time, codec: codec, isKeyframe: partial.isKeyframe, parameterSets: sets,
-      data: Data(r.rest()))
-  }
 }
