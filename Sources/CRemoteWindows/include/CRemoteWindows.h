@@ -75,6 +75,18 @@ int32_t rw_encoder_encode(RWEncoder *encoder, const uint8_t *nv12, int64_t time,
 void rw_encoder_set_bitrate(RWEncoder *encoder, int32_t bitrate);
 void rw_encoder_destroy(RWEncoder *encoder);
 
+// MARK: Video decoding (Media Foundation H.264), for the viewer
+
+typedef struct RWDecoder RWDecoder;
+/// A decoded picture as top-down BGRA, `width * 4` bytes a row, valid during the call.
+typedef void (*RWDecodedFn)(void *context, const uint8_t *bgra, int32_t width, int32_t height, int64_t time);
+RWDecoder *rw_decoder_create(int32_t *status);
+/// One access unit in Annex B (start codes); pictures come out through `decoded` before it returns.
+int32_t rw_decoder_decode(RWDecoder *decoder, const uint8_t *annexB, size_t length, int64_t time, RWDecodedFn decoded,
+                          void *context);
+void rw_decoder_flush(RWDecoder *decoder);
+void rw_decoder_destroy(RWDecoder *decoder);
+
 // MARK: Pixels and capture (GDI)
 
 /// BGRA (top-down, `stride` bytes a row) of `sourceWidth`×`sourceHeight` → NV12 of `width`×`height` (even, scaled

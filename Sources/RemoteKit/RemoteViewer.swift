@@ -67,6 +67,8 @@ public final class RemoteViewer: @unchecked Sendable {
   private var state: State = .connecting
   public let maxDimension: Int
   public let maxFPS: Int
+  /// What the decoder takes, offered to the host in order of preference.
+  public let codecs: [VideoCodec]
 
   public var onStateChange: (@Sendable (State) -> Void)?
   public var onFrame: (@Sendable (VideoFrame) -> Void)?
@@ -88,10 +90,11 @@ public final class RemoteViewer: @unchecked Sendable {
   /// `window` asks for that window from a host that lets viewers choose (0: what it shares).
   public init(
     deviceName: String, connection: any Connection, trust: any TrustStore, maxDimension: Int = 2560,
-    maxFPS: Int = 60, window: UInt32 = 0,
+    maxFPS: Int = 60, window: UInt32 = 0, codecs: [VideoCodec] = [.hevc, .h264],
     makeDecoder: DecoderFactory = RemoteViewer.platformDecoder
   ) {
     self.window = window
+    self.codecs = codecs
     self.deviceName = deviceName
     self.connection = connection
     self.trust = trust
@@ -310,7 +313,7 @@ public final class RemoteViewer: @unchecked Sendable {
     sendMessage(
       .hello(
         Hello(
-          role: .viewer, deviceName: deviceName, codecs: [.hevc, .h264], maxDimension: UInt16(maxDimension),
+          role: .viewer, deviceName: deviceName, codecs: codecs, maxDimension: UInt16(maxDimension),
           maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window })))
   }
 

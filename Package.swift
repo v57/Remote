@@ -66,12 +66,19 @@ targets += [
     ]),
   .target(name: "RemoteWindows", dependencies: ["RemoteKit", "CRemoteWindows"], swiftSettings: library),
   .executableTarget(name: "RemoteHostWindows", dependencies: ["RemoteWindows"], swiftSettings: library),
+  // The viewer: a window showing a Mac's (or another PC's) screen, with its input.
+  .executableTarget(
+    name: "RemoteViewerWindows", dependencies: ["RemoteWindows"], swiftSettings: library,
+    linkerSettings: [.unsafeFlags(["-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:mainCRTStartup"])]),
   // A plain Win32 edit box that logs what it gets, for checking the host's input (as RemoteTestTarget on the Mac).
   .executableTarget(
     name: "RemoteTestTargetWindows", swiftSettings: library,
     linkerSettings: [.linkedLibrary("user32"), .linkedLibrary("gdi32"), .unsafeFlags(["-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:mainCRTStartup"])]),
 ]
-products += [.executable(name: "RemoteHostWindows", targets: ["RemoteHostWindows"])]
+products += [
+  .executable(name: "RemoteHostWindows", targets: ["RemoteHostWindows"]),
+  .executable(name: "RemoteViewerWindows", targets: ["RemoteViewerWindows"]),
+]
 #else
 targets += [
   .target(
