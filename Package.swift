@@ -79,12 +79,23 @@ targets += [
     swiftSettings: ui),
   // A throwaway window that logs the events it gets, for the background-input and window-capture tests.
   .executableTarget(name: "RemoteTestTarget", swiftSettings: library),
+  // A scriptable viewer for agents: connects to a host, sends input, takes screenshots (macOS only).
+  .executableTarget(
+    name: "RemoteCLI",
+    dependencies: [
+      .target(name: "RemoteCore", condition: .when(platforms: [.macOS])),
+      .target(name: "RemoteTransport", condition: .when(platforms: [.macOS])),
+      .target(name: "RemoteKit", condition: .when(platforms: [.macOS])),
+    ],
+    swiftSettings: library),
   .testTarget(
     name: "RemoteKitTests",
     dependencies: ["RemoteKit", "RemoteTransport", "RemoteCodec", "RemoteCapture", "RemoteInput", "RemoteTestTarget"],
     swiftSettings: library),
 ]
-products += [.library(name: "RemoteUI", targets: ["RemoteUI"])]
+products += [
+  .library(name: "RemoteUI", targets: ["RemoteUI"]), .executable(name: "remote-cli", targets: ["RemoteCLI"]),
+]
 dependencies += [v57("Component")]
 #endif
 

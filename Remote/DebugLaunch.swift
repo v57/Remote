@@ -8,6 +8,7 @@ import RemoteUI
 /// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|hidden` where it goes,
 /// `-RemoteAutoApprove YES` approves every viewer, `-RemoteConnect host:port` opens a session,
 /// `-RemoteLocalOnly YES` shares to this Mac only, without Bonjour (no local network or firewall prompts),
+/// `-RemotePort <port>` listens there instead of 47990 (a second host beside another),
 /// `-RemoteBitrate <bits per second>` caps the stream's bitrate and `-RemoteScaling NO` keeps the full resolution
 /// however low it goes (to compare with a smaller picture upscaled on the viewer), `-RemoteLocalMouse YES` focuses a
 /// shared window and moves the pointer for its input instead of sending it in the background.
@@ -20,6 +21,8 @@ enum DebugLaunch {
       host.advertises = false
       host.loopbackOnly = true
     }
+    let port = defaults.integer(forKey: "RemotePort")
+    if (1...65535).contains(port) { host.listenPort = UInt16(port) }
     let bitrate = defaults.integer(forKey: "RemoteBitrate")
     if bitrate > 0 { host.bitrate = bitrate }
     if defaults.object(forKey: "RemoteScaling") != nil { host.scalesResolution = defaults.bool(forKey: "RemoteScaling") }

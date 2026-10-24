@@ -224,6 +224,8 @@ public final class HostController {
   public var usesVirtualDisplay = true
   public private(set) var windows: [HostWindow] = []
   public private(set) var port: UInt16?
+  /// The UDP port to listen on (Debug: another one lets a second host run beside the usual one).
+  public var listenPort = HostController.defaultPort
   /// Debug builds can approve every viewer, for automated runs.
   public var approvesEveryone = false
   /// The test pattern at 2560×1600 with moving noise, so the stream runs at its bitrate cap (Debug, for link tests).
@@ -334,16 +336,16 @@ public final class HostController {
         }
       }
       let listener = QUICListener(
-        identity: identity, serviceName: advertises ? Device.name : nil, port: Self.defaultPort,
+        identity: identity, serviceName: advertises ? Device.name : nil, port: listenPort,
         loopbackOnly: loopbackOnly)
       if !loopbackOnly {
-        let port = Self.defaultPort
+        let port = listenPort
         host.links = { HostLinks(port: port, addresses: WiredLinks.localAddresses()) }
       }
       try listener.start { connection in host.accept(connection) }
       self.host = host
       self.listener = listener
-      port = Self.defaultPort
+      port = listenPort
       isSharing = true
       activity = ProcessInfo.processInfo.beginActivity(
         options: [.userInitiated, .latencyCritical], reason: "Sharing this Mac's screen")
