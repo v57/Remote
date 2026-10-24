@@ -16,6 +16,10 @@ public final class SyntheticSource: CaptureSource, @unchecked Sendable {
   private let lock = NSLock()
   private var latest: VideoFrame?
   private var counter: UInt32 = 0
+  private var region = NormalizedRect.full
+  private var onFrame: (@Sendable (VideoFrame) -> Void)?
+  /// Pausing, frame rate and region changes, as the viewer asks.
+  public private(set) var updates: [CaptureSettings] = []
 
   private let noise: Bool
 
@@ -41,12 +45,27 @@ public final class SyntheticSource: CaptureSource, @unchecked Sendable {
       kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
     ]
     CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool)
+    self.onFrame = onFrame
+    lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
+    schedule(fps: settings.fps)
+  }
+
+  public func update(_ settings: CaptureSettings) async {
+    lock.withLock {
+      updates.append(settings)
+      region = settings.region.isEmpty ? .full : settings.region
+    }
+    queue.async { [self] in schedule(fps: settings.fps) }
+  }
+
+  private func schedule(fps: Int) {
+    timer?.cancel()
     let timer = DispatchSource.makeTimerSource(queue: queue)
-    timer.schedule(deadline: .now(), repeating: 1.0 / Double(max(settings.fps, 1)), leeway: .microseconds(500))
+    timer.schedule(deadline: .now(), repeating: 1.0 / Double(max(fps, 1)), leeway: .microseconds(500))
     timer.setEventHandler { [weak self] in
       guard let self, let frame = self.render() else { return }
       self.lock.withLock { self.latest = frame }
-      onFrame(frame)
+      self.onFrame?(frame)
     }
     self.timer = timer
     timer.resume()
@@ -99,6 +118,11 @@ public final class SyntheticSource: CaptureSource, @unchecked Sendable {
     let t = Double(counter) / 60
     context.setFillColor(CGColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1))
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    // A region draws that part of the pattern over the whole picture; the frame number strip stays put.
+    let region = lock.withLock { self.region }
+    context.saveGState()
+    context.scaleBy(x: 1 / region.width, y: 1 / region.height)
+    context.translateBy(x: -region.x * Double(width), y: -region.y * Double(height))
     let bars: [(CGFloat, CGFloat, CGFloat)] = [(0.9, 0.3, 0.3), (0.3, 0.8, 0.4), (0.3, 0.5, 0.95), (0.95, 0.8, 0.3)]
     for (i, c) in bars.enumerated() {
       context.setFillColor(CGColor(red: c.0, green: c.1, blue: c.2, alpha: 1))
@@ -106,6 +130,7 @@ public final class SyntheticSource: CaptureSource, @unchecked Sendable {
       let x = (CGFloat(width) - 200) * CGFloat(0.5 + 0.5 * sin(t * (1 + Double(i) * 0.3)))
       context.fill(CGRect(x: x, y: y, width: 200, height: 60))
     }
+    context.restoreGState()
     // Frame number strip: 32 cells, white = 1.
     let cell = Self.cell
     for bit in 0..<32 {
@@ -121,7 +146,7 @@ public final class SyntheticSource: CaptureSource, @unchecked Sendable {
       let top = Int(Double(height - h) * (0.5 + 0.5 * cos(t * 0.5)))
       for row in top..<top + h { arc4random_buf(base + row * rowBytes + left * 4, w * 4) }
     }
-    return VideoFrame(image: buffer, width: width, height: height, time: Clock.now())
+    return VideoFrame(image: buffer, width: width, height: height, time: Clock.now(), region: region)
   }
 }
 #endif

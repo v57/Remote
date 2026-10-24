@@ -33,6 +33,13 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private var mover: WindowMover?
   private var originalFrame: CGRect?
   private var wasMinimized = false
+  /// What's captured (the window, or the private display it's on) in points, its pixels per point, the settings in
+  /// force and the region the frames show.
+  private var contentSize: CGSize = .zero
+  private var pointScale = 2.0
+  private var settings = CaptureSettings()
+  private var region = NormalizedRect.full
+  private var ignoresShadows = false
 
   public init(window: HostWindow, placement: Placement) {
     self.window = window
@@ -44,8 +51,8 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
 
   public func start(_ settings: CaptureSettings, onFrame: @escaping @Sendable (VideoFrame) -> Void) async throws {
     self.onFrame = onFrame
+    self.settings = settings
     let filter: SCContentFilter
-    let config = SCStreamConfiguration()
     switch placement {
     case .inPlace:
       let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -53,10 +60,9 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
         throw WindowCaptureError.windowGone
       }
       filter = SCContentFilter(desktopIndependentWindow: scWindow)
-      config.ignoreShadowsSingleWindow = true
-      config.ignoreGlobalClipSingleWindow = true
-      let scale = Double(filter.pointPixelScale)
-      setSize(config, width: scWindow.frame.width * scale, height: scWindow.frame.height * scale, max: settings.maxDimension)
+      ignoresShadows = true
+      pointScale = Double(filter.pointPixelScale)
+      contentSize = scWindow.frame.size
       setGeometry(scWindow.frame, displayID: CGMainDisplayID())
     case .virtualDisplay:
       guard let mover = WindowMover(processID: window.processID, windowID: window.id) else {
@@ -90,18 +96,52 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
         throw WindowCaptureError.windowGone
       }
       filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
-      setSize(config, width: display.pointSize.width * 2, height: display.pointSize.height * 2, max: settings.maxDimension)
+      pointScale = 2
+      contentSize = display.pointSize
       setGeometry(display.bounds, displayID: display.displayID)
+    }
+    let config = configuration(settings)
+    lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
+    let stream = SCStream(filter: filter, configuration: config, delegate: self)
+    try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+    try await stream.startCapture()
+    self.stream = stream
+  }
+
+  public func update(_ settings: CaptureSettings) async {
+    guard let stream else { return }
+    self.settings = settings
+    do {
+      try await stream.updateConfiguration(configuration(settings))
+      lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
+    } catch {
+      remoteLog("capture", "couldn't update the window capture: \(error)")
+    }
+  }
+
+  /// The stream's configuration: the region of the content (all of it unless the viewer zoomed in) at its pixel
+  /// size, capped at the longest side asked for.
+  private func configuration(_ settings: CaptureSettings) -> SCStreamConfiguration {
+    let config = SCStreamConfiguration()
+    let region = settings.region.isEmpty ? NormalizedRect.full : settings.region
+    if !region.isFull {
+      config.sourceRect = CGRect(
+        x: region.x * contentSize.width, y: region.y * contentSize.height, width: region.width * contentSize.width,
+        height: region.height * contentSize.height)
+    }
+    setSize(
+      config, width: region.width * contentSize.width * pointScale, height: region.height * contentSize.height * pointScale,
+      max: settings.maxDimension)
+    if ignoresShadows {
+      config.ignoreShadowsSingleWindow = true
+      config.ignoreGlobalClipSingleWindow = true
     }
     config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(settings.fps, 1)))
     config.queueDepth = 5
     config.showsCursor = false
     config.colorSpaceName = CGColorSpace.sRGB
-    let stream = SCStream(filter: filter, configuration: config, delegate: self)
-    try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-    try await stream.startCapture()
-    self.stream = stream
+    return config
   }
 
   public func stop() async {
@@ -148,13 +188,14 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       let image = sampleBuffer.imageBuffer
     else { return }
     // A window captured in place can move; its frame on screen comes with every frame.
-    if placement == .inPlace, let rectDict = info[.screenRect] as! CFDictionary?,
+    if placement == .inPlace, lock.withLock({ region.isFull }), let rectDict = info[.screenRect] as! CFDictionary?,
       let rect = CGRect(dictionaryRepresentation: rectDict), rect.width > 0
     {
       setGeometry(rect, displayID: geometry?.displayID ?? CGMainDisplayID())
     }
     let frame = VideoFrame(
-      image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: Clock.now())
+      image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: Clock.now(),
+      region: lock.withLock { region })
     lock.withLock { latest = frame }
     onFrame?(frame)
   }

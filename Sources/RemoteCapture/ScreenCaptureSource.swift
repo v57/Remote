@@ -17,6 +17,10 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private var currentGeometry: CaptureGeometry?
   private var onFrame: (@Sendable (VideoFrame) -> Void)?
   public var onStop: (@Sendable (Error?) -> Void)?
+  /// The display in points, its pixels per point, and the region the frames show.
+  private var contentSize: CGSize = .zero
+  private var pointScale = 2.0
+  private var region = NormalizedRect.full
 
   /// `displayID` nil captures the main display.
   public init(displayID: CGDirectDisplayID? = nil) {
@@ -33,24 +37,10 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       throw CaptureError.noDisplay
     }
     let filter = SCContentFilter(display: display, excludingWindows: [])
-    let scale = Double(filter.pointPixelScale)
-    var pixelWidth = Double(display.width) * scale
-    var pixelHeight = Double(display.height) * scale
-    let longest = max(pixelWidth, pixelHeight)
-    if longest > Double(settings.maxDimension) {
-      let factor = Double(settings.maxDimension) / longest
-      pixelWidth *= factor
-      pixelHeight *= factor
-    }
-    let config = SCStreamConfiguration()
-    // Encoders want even dimensions.
-    config.width = Int(pixelWidth) & ~1
-    config.height = Int(pixelHeight) & ~1
-    config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-    config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(settings.fps, 1)))
-    config.queueDepth = 5
-    config.showsCursor = true
-    config.colorSpaceName = CGColorSpace.sRGB
+    pointScale = Double(filter.pointPixelScale)
+    contentSize = CGSize(width: display.width, height: display.height)
+    let config = configuration(settings)
+    lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
 
     let frame = display.frame
     lock.withLock {
@@ -63,6 +53,45 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
     self.stream = stream
+  }
+
+  public func update(_ settings: CaptureSettings) async {
+    guard let stream else { return }
+    do {
+      try await stream.updateConfiguration(configuration(settings))
+      lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
+    } catch {
+      remoteLog("capture", "couldn't update the display capture: \(error)")
+    }
+  }
+
+  /// The region of the display (all of it unless the viewer zoomed in) at its pixel size, capped at the longest side
+  /// asked for.
+  private func configuration(_ settings: CaptureSettings) -> SCStreamConfiguration {
+    let region = settings.region.isEmpty ? NormalizedRect.full : settings.region
+    let config = SCStreamConfiguration()
+    if !region.isFull {
+      config.sourceRect = CGRect(
+        x: region.x * contentSize.width, y: region.y * contentSize.height, width: region.width * contentSize.width,
+        height: region.height * contentSize.height)
+    }
+    var pixelWidth = region.width * contentSize.width * pointScale
+    var pixelHeight = region.height * contentSize.height * pointScale
+    let longest = max(pixelWidth, pixelHeight)
+    if longest > Double(settings.maxDimension) {
+      let factor = Double(settings.maxDimension) / longest
+      pixelWidth *= factor
+      pixelHeight *= factor
+    }
+    // Encoders want even dimensions.
+    config.width = max(Int(pixelWidth) & ~1, 16)
+    config.height = max(Int(pixelHeight) & ~1, 16)
+    config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(settings.fps, 1)))
+    config.queueDepth = 5
+    config.showsCursor = true
+    config.colorSpaceName = CGColorSpace.sRGB
+    return config
   }
 
   public func stop() async {
@@ -79,7 +108,8 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       let image = sampleBuffer.imageBuffer
     else { return }
     let frame = VideoFrame(
-      image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: Clock.now())
+      image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: Clock.now(),
+      region: lock.withLock { region })
     lock.withLock { latest = frame }
     onFrame?(frame)
   }
