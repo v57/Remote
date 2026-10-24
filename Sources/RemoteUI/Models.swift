@@ -97,6 +97,7 @@ public final class HostDirectory {
 public final class HostController {
   public enum Source: String, CaseIterable, Identifiable {
     case display = "Display"
+    case window = "One window"
     case testPattern = "Test pattern"
     public var id: String { rawValue }
   }
@@ -109,6 +110,11 @@ public final class HostController {
   public var pendingRequest: RemoteHost.PairingRequest?
   public private(set) var trustedViewers: [(fingerprint: String, name: String)] = []
   public var source: Source = .display
+  /// The window shared when `source` is `.window`.
+  public var windowID: UInt32?
+  /// Move the shared window onto a display only Remote sees, so it keeps working while out of the user's way.
+  public var usesVirtualDisplay = true
+  public private(set) var windows: [HostWindow] = []
   public private(set) var port: UInt16?
   /// Debug builds can approve every viewer, for automated runs.
   public var approvesEveryone = false
@@ -127,6 +133,11 @@ public final class HostController {
     reloadTrusted()
   }
 
+  public func reloadWindows() {
+    windows = HostWindows.list()
+    if let windowID, !windows.contains(where: { $0.id == windowID }) { self.windowID = nil }
+  }
+
   public func start() {
     guard !isSharing else { return }
     error = nil
@@ -136,11 +147,24 @@ public final class HostController {
       if !useTestPattern, !DisplayInjector.isTrusted(prompt: true) {
         error = "Allow Remote in Privacy & Security › Accessibility so viewers can control this Mac."
       }
-      let injector: any InputInjector = useTestPattern ? RecordingInjector() : DisplayInjector()
+      let window = source == .window ? windows.first(where: { $0.id == windowID }) : nil
+      if source == .window, window == nil {
+        error = "Choose a window to share."
+        return
+      }
+      let placement: WindowCaptureSource.Placement = usesVirtualDisplay ? .virtualDisplay : .inPlace
+      let source = source
+      let injector: any InputInjector = useTestPattern ? RecordingInjector() : MacInputInjector()
       let host = RemoteHost(
         configuration: .init(deviceName: Device.name, fingerprint: identity.fingerprint),
         trust: trust, injector: injector,
-        makeSource: { useTestPattern ? SyntheticSource() as any CaptureSource : ScreenCaptureSource() })
+        makeSource: {
+          switch source {
+          case .testPattern: SyntheticSource()
+          case .display: ScreenCaptureSource()
+          case .window: WindowCaptureSource(window: window!, placement: placement)
+          }
+        })
       host.onPairingRequest = { [weak self] request in
         Task { @MainActor in
           guard let self else { return }

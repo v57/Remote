@@ -155,7 +155,29 @@ public struct HostPanel: View {
           .fixedSize()
           .disabled(controller.isSharing)
         }
+        if controller.source == .window {
+          FormRow("Window", help: "Only this window is shared and controlled", systemImage: "macwindow", hue: .orange) {
+            Picker("Window", selection: $controller.windowID) {
+              Text("Choose…").tag(UInt32?.none)
+              ForEach(controller.windows) { Text($0.displayName).lineLimit(1).tag(Optional($0.id)) }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 220)
+            .disabled(controller.isSharing)
+          }
+          FormRow(
+            "Keep out of the way",
+            help: "Moves the window to a display only Remote sees, with its menus and dialogs; it comes back when sharing stops",
+            systemImage: "rectangle.dashed", hue: .gray
+          ) {
+            Toggle("Keep out of the way", isOn: $controller.usesVirtualDisplay)
+              .labelsHidden()
+              .toggleStyle(.kitSwitch)
+              .disabled(controller.isSharing)
+          }
+        }
       }
+      .onChange(of: controller.source) { if controller.source == .window { controller.reloadWindows() } }
       if !controller.trustedViewers.isEmpty {
         FormCard("Approved devices", footer: "They connect without asking again.") {
           ForEach(controller.trustedViewers, id: \.fingerprint) { viewer in

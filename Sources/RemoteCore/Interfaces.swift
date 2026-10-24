@@ -28,13 +28,22 @@ public struct CaptureGeometry: Sendable, Equatable {
   public var height: Double
   /// The display it belongs to, for the injector.
   public var displayID: UInt32
+  /// For a shared window: the process that owns it and the window, so input goes to that app alone instead of the
+  /// shared seat (Ideas/Remote Input.md, background ladder).
+  public var processID: Int32?
+  public var windowID: UInt32?
 
-  public init(x: Double, y: Double, width: Double, height: Double, displayID: UInt32) {
+  public init(
+    x: Double, y: Double, width: Double, height: Double, displayID: UInt32, processID: Int32? = nil,
+    windowID: UInt32? = nil
+  ) {
     self.x = x
     self.y = y
     self.width = width
     self.height = height
     self.displayID = displayID
+    self.processID = processID
+    self.windowID = windowID
   }
 
   /// A normalized viewer point in host coordinates.

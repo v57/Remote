@@ -30,9 +30,11 @@ let package = Package(
   targets: [
     .target(name: "RemoteCore", swiftSettings: library),
     .target(name: "RemoteTransport", dependencies: ["RemoteCore"], swiftSettings: library),
-    .target(name: "RemoteCapture", dependencies: ["RemoteCore"], swiftSettings: library),
+    // Private macOS interfaces (virtual displays, SkyLight input), Objective-C so their declarations can be written down.
+    .target(name: "RemoteMacPrivate"),
+    .target(name: "RemoteCapture", dependencies: ["RemoteCore", "RemoteMacPrivate"], swiftSettings: library),
     .target(name: "RemoteCodec", dependencies: ["RemoteCore"], swiftSettings: library),
-    .target(name: "RemoteInput", dependencies: ["RemoteCore"], swiftSettings: library),
+    .target(name: "RemoteInput", dependencies: ["RemoteCore", "RemoteMacPrivate"], swiftSettings: library),
     .target(
       name: "RemoteKit",
       dependencies: ["RemoteCore", "RemoteTransport", "RemoteCapture", "RemoteCodec", "RemoteInput"],
@@ -40,9 +42,12 @@ let package = Package(
     .target(
       name: "RemoteUI", dependencies: ["RemoteKit", .product(name: "ComponentKit", package: "Component")],
       swiftSettings: ui),
+    // A throwaway window that logs the events it gets, for the background-input and window-capture tests.
+    .executableTarget(name: "RemoteTestTarget", swiftSettings: library),
     .testTarget(name: "RemoteCoreTests", dependencies: ["RemoteCore"], swiftSettings: library),
     .testTarget(
-      name: "RemoteKitTests", dependencies: ["RemoteKit", "RemoteTransport", "RemoteCodec", "RemoteCapture"],
+      name: "RemoteKitTests",
+      dependencies: ["RemoteKit", "RemoteTransport", "RemoteCodec", "RemoteCapture", "RemoteInput", "RemoteTestTarget"],
       swiftSettings: library),
   ]
 )

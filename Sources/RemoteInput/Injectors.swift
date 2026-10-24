@@ -81,7 +81,7 @@ public final class DisplayInjector: InputInjector, @unchecked Sendable {
         modifiers = mods.subtracting(.capsLock).union(modifiers.intersection(.capsLock))
       }
       let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
-      e?.flags = flags(modifiers.union(mods.intersection(.capsLock)))
+      e?.flags = Self.flags(modifiers.union(mods.intersection(.capsLock)))
       post(e)
     case .text(let text):
       let units = Array(text.utf16)
@@ -118,7 +118,7 @@ public final class DisplayInjector: InputInjector, @unchecked Sendable {
     }
   }
 
-  private func flags(_ m: KeyModifiers) -> CGEventFlags {
+  static func flags(_ m: KeyModifiers) -> CGEventFlags {
     var f: CGEventFlags = []
     if m.contains(.shift) { f.insert(.maskShift) }
     if m.contains(.control) { f.insert(.maskControl) }
@@ -130,6 +130,200 @@ public final class DisplayInjector: InputInjector, @unchecked Sendable {
 
   private func post(_ event: CGEvent?) {
     event?.post(tap: .cghidEventTap)
+  }
+}
+#endif
+
+#if os(macOS)
+import RemoteMacPrivate
+
+/// Input into one app's window while the user keeps working elsewhere (Ideas/Remote Input.md, the background ladder):
+/// events go to that process alone, so the cursor doesn't move and the app isn't activated. Before the first click
+/// or key, the window becomes the app's key window without activating it. Clicks are aimed at whichever window of
+/// the app is under the point, so its menus and popovers work too.
+///
+/// Known gaps (no background path exists): native drag-and-drop, NSMenu tracking, hover from tracking areas, and
+/// games that read raw HID. Chromium needs an authentication message for keys on macOS 14+ that isn't sent yet.
+public final class WindowInjector: InputInjector, @unchecked Sendable {
+  private let source = CGEventSource(stateID: .privateState)
+  private let lock = NSLock()
+  private var buttons: Set<MouseButton> = []
+  private var modifiers: KeyModifiers = []
+  private var lastPoint = CGPoint.zero
+  /// The window under the last click, with its frame, for the events that follow.
+  private var target: (id: UInt32, frame: CGRect)?
+  private var keyWindow: (pid: Int32, window: UInt32)?
+  private var clickGroup: Int64 = 0
+
+  public init() {}
+
+  public func inject(_ event: InputEvent, into geometry: CaptureGeometry) {
+    guard let pid = geometry.processID else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    switch event {
+    case .pointerMove(let x, let y):
+      let p = point(geometry, x, y)
+      lastPoint = p
+      let type: CGEventType =
+        buttons.contains(.left) ? .leftMouseDragged : buttons.contains(.right) ? .rightMouseDragged
+        : buttons.contains(.middle) ? .otherMouseDragged : .mouseMoved
+      // Moves keep the window found at the last click; looking it up per move would cost too much.
+      let window = target ?? fallbackTarget(geometry)
+      postMouse(type, at: p, button: buttons.first ?? .left, clicks: 0, pid: pid, window: window, subtype: 0)
+    case .pointerButton(let button, let down, let x, let y, let clicks):
+      let p = point(geometry, x, y)
+      lastPoint = p
+      if down {
+        target = Self.window(of: pid, at: p) ?? fallbackTarget(geometry)
+        clickGroup = Int64(Clock.now() & 0x7FFF_FFFF)
+        if let target { makeKey(pid: pid, window: target.id) }
+        // AppKit hit-tests a background window's mouse down where the last move put the pointer.
+        postMouse(.mouseMoved, at: p, button: button, clicks: 0, pid: pid, window: target, subtype: 3)
+        buttons.insert(button)
+      } else {
+        buttons.remove(button)
+      }
+      let type: CGEventType =
+        switch (button, down) {
+        case (.left, true): .leftMouseDown
+        case (.left, false): .leftMouseUp
+        case (.right, true): .rightMouseDown
+        case (.right, false): .rightMouseUp
+        case (.middle, true): .otherMouseDown
+        case (.middle, false): .otherMouseUp
+        }
+      postMouse(type, at: p, button: button, clicks: max(clicks, 1), pid: pid, window: target, subtype: 3)
+    case .scroll(let dx, let dy, let continuous):
+      guard
+        let e = CGEvent(
+          scrollWheelEvent2Source: source, units: continuous ? .pixel : .line, wheelCount: 2,
+          wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)
+      else { return }
+      e.location = lastPoint
+      if continuous { e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
+      let window = target ?? fallbackTarget(geometry)
+      RMPStampMouseEvent(e, pid, window?.id ?? 0, local(lastPoint, in: window), clickGroup, 0)
+      RMPPostMouseEventToPid(pid, e)
+    case .key(let usage, let down, let mods):
+      guard let key = KeyCodes.macVirtualKeyByUsage[usage] else { return }
+      if down, let window = (target ?? fallbackTarget(geometry))?.id { makeKey(pid: pid, window: window) }
+      if let modifier = KeyCodes.modifier(forUsage: usage), modifier != .capsLock {
+        if down { modifiers.insert(modifier) } else { modifiers.remove(modifier) }
+      } else {
+        modifiers = mods.subtracting(.capsLock).union(modifiers.intersection(.capsLock))
+      }
+      guard let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down) else { return }
+      e.flags = DisplayInjector.flags(modifiers.union(mods.intersection(.capsLock)))
+      postKey(e, pid: pid)
+    case .text(let text):
+      if let window = (target ?? fallbackTarget(geometry))?.id { makeKey(pid: pid, window: window) }
+      let units = Array(text.utf16)
+      for start in stride(from: 0, to: units.count, by: 16) {
+        let chunk = Array(units[start..<min(start + 16, units.count)])
+        for down in [true, false] {
+          guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+          e.flags = []
+          chunk.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: $0.baseAddress) }
+          postKey(e, pid: pid)
+        }
+      }
+    }
+  }
+
+  private func postMouse(
+    _ type: CGEventType, at p: CGPoint, button: MouseButton, clicks: UInt8, pid: Int32,
+    window: (id: UInt32, frame: CGRect)?, subtype: Int64
+  ) {
+    guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: cgButton(button))
+    else { return }
+    e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+    e.flags = DisplayInjector.flags(modifiers)
+    RMPStampMouseEvent(e, pid, window?.id ?? 0, local(p, in: window), clickGroup, subtype)
+    RMPPostMouseEventToPid(pid, e)
+  }
+
+  private func postKey(_ e: CGEvent, pid: Int32) {
+    e.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
+    RMPPostEventToPid(pid, e)
+  }
+
+  private func local(_ p: CGPoint, in window: (id: UInt32, frame: CGRect)?) -> CGPoint {
+    guard let window else { return p }
+    return CGPoint(x: p.x - window.frame.minX, y: p.y - window.frame.minY)
+  }
+
+  private func fallbackTarget(_ g: CaptureGeometry) -> (id: UInt32, frame: CGRect)? {
+    guard let id = g.windowID else { return nil }
+    return (id, Self.frame(of: id) ?? CGRect(x: g.x, y: g.y, width: g.width, height: g.height))
+  }
+
+  /// Hands key status to `window` inside its app once (again when another of its windows is clicked).
+  private func makeKey(pid: Int32, window: UInt32) {
+    if let current = keyWindow, current.pid == pid, current.window == window { return }
+    let currentKey = Self.focusedWindow(of: pid) ?? 0
+    if currentKey != window {
+      _ = RMPMakeKeyWindowWithoutActivating(pid, window, currentKey)
+    }
+    keyWindow = (pid, window)
+  }
+
+  private func point(_ g: CaptureGeometry, _ x: Float, _ y: Float) -> CGPoint {
+    let p = g.point(x: x, y: y)
+    return CGPoint(x: p.x, y: p.y)
+  }
+
+  private func cgButton(_ b: MouseButton) -> CGMouseButton {
+    switch b {
+    case .left: .left
+    case .right: .right
+    case .middle: .center
+    }
+  }
+
+  static func window(of pid: Int32, at point: CGPoint) -> (id: UInt32, frame: CGRect)? {
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    for entry in info {
+      guard (entry[kCGWindowOwnerPID as String] as? Int32) == pid,
+        let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+        let bounds = CGRect(dictionaryRepresentation: boundsDict), bounds.contains(point),
+        let id = entry[kCGWindowNumber as String] as? UInt32
+      else { continue }
+      return (id, bounds)
+    }
+    return nil
+  }
+
+  static func frame(of window: UInt32) -> CGRect? {
+    let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
+    guard let boundsDict = info.first?[kCGWindowBounds as String] as? NSDictionary else { return nil }
+    return CGRect(dictionaryRepresentation: boundsDict)
+  }
+
+  static func focusedWindow(of pid: Int32) -> UInt32? {
+    let app = AXUIElementCreateApplication(pid)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success, let value
+    else { return nil }
+    let id = RMPWindowIDOfElement(value as! AXUIElement)
+    return id == 0 ? nil : id
+  }
+}
+
+/// Picks the path per capture: a shared window gets background input, a whole display the HID stream.
+public final class MacInputInjector: InputInjector, @unchecked Sendable {
+  public let display = DisplayInjector()
+  public let window = WindowInjector()
+
+  public init() {}
+
+  public func inject(_ event: InputEvent, into geometry: CaptureGeometry) {
+    if geometry.processID != nil {
+      window.inject(event, into: geometry)
+    } else {
+      display.inject(event, into: geometry)
+    }
   }
 }
 #endif

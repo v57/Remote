@@ -262,8 +262,9 @@ public final class RemoteHost: @unchecked Sendable {
       }
       encoder?.invalidate()
       #if os(macOS)
-      if let injector = host.injector as? DisplayInjector, let geometry = source?.geometry {
-        injector.releaseAll(into: geometry)
+      if let geometry = source?.geometry, geometry.processID == nil {
+        (host.injector as? DisplayInjector)?.releaseAll(into: geometry)
+        (host.injector as? MacInputInjector)?.display.releaseAll(into: geometry)
       }
       #endif
       if let source { Task { await source.stop() } }

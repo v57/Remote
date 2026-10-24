@@ -1,0 +1,159 @@
+#if os(macOS)
+import CoreMedia
+import CoreVideo
+import Foundation
+import RemoteCore
+import ScreenCaptureKit
+
+/// One window of another app.
+///
+/// - `inPlace`: ScreenCaptureKit's single-window capture. The whole window even when it's covered or off-screen, but
+///   not its menus or popovers, and nothing while it's minimized.
+/// - `virtualDisplay`: the window is un-minimized and moved onto a display only Remote sees, sized for the viewer, and
+///   that display is captured: menus, popovers and dialogs come along, and the user's own screens stay untouched. The
+///   window goes back where it was when sharing stops.
+public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+  public enum Placement: Sendable {
+    case inPlace
+    case virtualDisplay
+  }
+
+  public let window: HostWindow
+  public let placement: Placement
+  public var name: String { window.displayName }
+  private let queue = DispatchQueue(label: "dev.v57.remote.window-capture", qos: .userInteractive)
+  private let lock = NSLock()
+  private var stream: SCStream?
+  private var latest: VideoFrame?
+  private var currentGeometry: CaptureGeometry?
+  private var onFrame: (@Sendable (VideoFrame) -> Void)?
+  private var display: VirtualDisplay?
+  private var mover: WindowMover?
+  private var originalFrame: CGRect?
+  private var wasMinimized = false
+
+  public init(window: HostWindow, placement: Placement) {
+    self.window = window
+    self.placement = placement
+  }
+
+  public var lastFrame: VideoFrame? { lock.withLock { latest } }
+  public var geometry: CaptureGeometry? { lock.withLock { currentGeometry } }
+
+  public func start(_ settings: CaptureSettings, onFrame: @escaping @Sendable (VideoFrame) -> Void) async throws {
+    self.onFrame = onFrame
+    let filter: SCContentFilter
+    let config = SCStreamConfiguration()
+    switch placement {
+    case .inPlace:
+      let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+      guard let scWindow = content.windows.first(where: { $0.windowID == window.id }) else {
+        throw WindowCaptureError.windowGone
+      }
+      filter = SCContentFilter(desktopIndependentWindow: scWindow)
+      config.ignoreShadowsSingleWindow = true
+      config.ignoreGlobalClipSingleWindow = true
+      let scale = Double(filter.pointPixelScale)
+      setSize(config, width: scWindow.frame.width * scale, height: scWindow.frame.height * scale, max: settings.maxDimension)
+      setGeometry(scWindow.frame, displayID: CGMainDisplayID())
+    case .virtualDisplay:
+      guard let mover = WindowMover(processID: window.processID, windowID: window.id) else {
+        throw WindowCaptureError.noAccessibility
+      }
+      // 16:10 in points, half the viewer's longest side (the display is HiDPI).
+      let longest = Double(max(settings.maxDimension, 1280)) / 2
+      let display = try VirtualDisplay(pointSize: CGSize(width: longest.rounded(), height: (longest * 10 / 16).rounded()))
+      guard await display.waitUntilOnline() else { throw VirtualDisplayError.notOnline }
+      self.display = display
+      self.mover = mover
+      wasMinimized = mover.isMinimized
+      if wasMinimized {
+        mover.isMinimized = false
+        try? await Task.sleep(for: .milliseconds(400))
+      }
+      originalFrame = mover.frame
+      mover.move(to: display.bounds)
+      let scDisplay = try await Self.findDisplay(display.displayID)
+      filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+      setSize(config, width: display.pointSize.width * 2, height: display.pointSize.height * 2, max: settings.maxDimension)
+      setGeometry(display.bounds, displayID: display.displayID)
+    }
+    config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(settings.fps, 1)))
+    config.queueDepth = 5
+    config.showsCursor = false
+    config.colorSpaceName = CGColorSpace.sRGB
+    let stream = SCStream(filter: filter, configuration: config, delegate: self)
+    try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+    try await stream.startCapture()
+    self.stream = stream
+  }
+
+  public func stop() async {
+    try? await stream?.stopCapture()
+    stream = nil
+    if let mover, let originalFrame {
+      mover.move(to: originalFrame)
+      if wasMinimized { mover.isMinimized = true }
+    }
+    mover = nil
+    display = nil
+  }
+
+  private func setSize(_ config: SCStreamConfiguration, width: Double, height: Double, max limit: Int) {
+    let factor = min(1, Double(limit) / Swift.max(width, height))
+    config.width = Int(width * factor) & ~1
+    config.height = Int(height * factor) & ~1
+  }
+
+  private func setGeometry(_ frame: CGRect, displayID: CGDirectDisplayID) {
+    lock.withLock {
+      currentGeometry = CaptureGeometry(
+        x: frame.minX, y: frame.minY, width: frame.width, height: frame.height, displayID: displayID,
+        processID: window.processID, windowID: window.id)
+    }
+  }
+
+  /// ScreenCaptureKit learns about a new display a moment after CoreGraphics does.
+  static func findDisplay(_ id: CGDirectDisplayID) async throws -> SCDisplay {
+    for _ in 0..<20 {
+      let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      if let display = content.displays.first(where: { $0.displayID == id }) { return display }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    throw VirtualDisplayError.notOnline
+  }
+
+  public func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+    guard type == .screen, sampleBuffer.isValid,
+      let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+        as? [[SCStreamFrameInfo: Any]],
+      let info = attachments.first,
+      let statusRaw = info[.status] as? Int, SCFrameStatus(rawValue: statusRaw) == .complete,
+      let image = sampleBuffer.imageBuffer
+    else { return }
+    // A window captured in place can move; its frame on screen comes with every frame.
+    if placement == .inPlace, let rectDict = info[.screenRect] as! CFDictionary?,
+      let rect = CGRect(dictionaryRepresentation: rectDict), rect.width > 0
+    {
+      setGeometry(rect, displayID: geometry?.displayID ?? CGMainDisplayID())
+    }
+    let frame = VideoFrame(
+      image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: Clock.now())
+    lock.withLock { latest = frame }
+    onFrame?(frame)
+  }
+}
+
+public enum WindowCaptureError: Error, LocalizedError {
+  case windowGone
+  case noAccessibility
+
+  public var errorDescription: String? {
+    switch self {
+    case .windowGone: "The window isn't there any more."
+    case .noAccessibility: "Remote needs the Accessibility permission to move the window."
+    }
+  }
+}
+#endif
