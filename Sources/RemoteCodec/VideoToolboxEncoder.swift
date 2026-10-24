@@ -11,7 +11,10 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
   public private(set) var settings: EncoderSettings
   private var session: VTCompressionSession?
   private let lock = NSLock()
+  /// Frames submitted, and frames that came out (numbered as they come out: rate control may drop a submitted frame,
+  /// and a number with no frame left a gap the viewer waited on, gave up on, and recovered from).
   private var index: UInt32 = 0
+  nonisolated(unsafe) private var outputIndex: UInt32 = 0
   private let onEncoded: @Sendable (EncodedFrame) -> Void
   public private(set) var isLowLatency = false
   /// Long-term references (Ideas/Remote Codecs.md): the encoder marks some frames for the viewer to acknowledge,
@@ -83,8 +86,29 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     VTSessionSetProperty(session, key: key, value: value)
   }
 
-  private func keyframeEncoded() {
-    ackLock.withLock { acknowledgedTokens = [] }
+  private func nextOutputIndex() -> UInt32 {
+    ackLock.withLock {
+      outputIndex &+= 1
+      return outputIndex
+    }
+  }
+
+  /// Tokens VideoToolbox marked lately, and whether it made an IDR nobody asked for.
+  nonisolated(unsafe) private var recentTokens: [UInt32] = []
+  nonisolated(unsafe) private var freshSessionNeeded = false
+
+  private func encoded(_ frame: EncodedFrame, forced: Bool) {
+    ackLock.withLock {
+      if frame.isKeyframe {
+        acknowledgedTokens = []
+        recentTokens = []
+        if !forced { freshSessionNeeded = true }
+      }
+      if let token = frame.ltrToken {
+        recentTokens.append(token)
+        if recentTokens.count > 8 { recentTokens.removeFirst() }
+      }
+    }
   }
 
   public func acknowledge(ltrToken: UInt32) {
@@ -94,11 +118,20 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
 
   public func encode(_ frame: VideoFrame, request: EncodeRequest) {
     lock.lock()
+    // A refresh only from a reference VideoToolbox still holds (one of the last few it marked): otherwise it emits an
+    // IDR on its own, and the frames already in its pipeline, encoded against references the IDR cleared, can't be
+    // decoded. After an IDR nobody asked for, start over the same way.
+    var request = request
+    let (recent, unexpectedKeyframe) = ackLock.withLock { () -> (Set<UInt32>, Bool) in
+      defer { freshSessionNeeded = false }
+      return (Set(recentTokens.suffix(3)), freshSessionNeeded)
+    }
+    if unexpectedKeyframe || (request == .recovery && acknowledged.isDisjoint(with: recent)) { request = .keyframe }
     // A keyframe clears the decoder's references, but VideoToolbox keeps treating long-term references acknowledged
     // before it as usable, and the frames after it, and every refresh, failed to decode on the iPad. A fresh session
     // starts without them.
-    let wantsKeyframe = request == .keyframe || (request == .recovery && !hasAcknowledged)
-    if wantsKeyframe, usesLTR, hasAcknowledged || index > 0, let session {
+    let wantsKeyframe = request == .keyframe
+    if wantsKeyframe, usesLTR, index > 0, let session {
       VTCompressionSessionInvalidate(session)
       self.session = nil
       try? makeSession()
@@ -118,7 +151,8 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     if request != .normal {
       remoteLog("encoder", "\(request) for frame \(frameIndex): ltr \(usesLTR), acknowledged \(hasAcknowledged)")
     }
-    if request == .keyframe || frameIndex == 1 || (request == .recovery && !hasAcknowledged) {
+    let forced = request == .keyframe || frameIndex == 1
+    if forced {
       options[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
     } else if request == .recovery {
       options[kVTEncodeFrameOptionKey_ForceLTRRefresh] = kCFBooleanTrue
@@ -143,10 +177,11 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
       duration: .invalid, frameProperties: properties, infoFlagsOut: nil
     ) { [weak self, onEncoded] status, _, sample in
       guard status == noErr, let sample,
-        var encoded = Self.package(sample, index: frameIndex, time: time, codec: codec)
+        var encoded = Self.package(sample, index: 0, time: time, codec: codec)
       else { return }
+      encoded.index = self?.nextOutputIndex() ?? frameIndex
       encoded.isRefresh = refresh && !encoded.isKeyframe
-      if encoded.isKeyframe { self?.keyframeEncoded() }
+      self?.encoded(encoded, forced: forced)
       onEncoded(encoded)
     }
   }
