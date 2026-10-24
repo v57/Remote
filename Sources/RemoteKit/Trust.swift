@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RemoteCore
 
 /// Which peers this device has approved, by certificate fingerprint. A host keeps the viewers it let in; a viewer
 /// keeps the hosts it paired with. (Vault takes this over later, so approvals follow the user's devices.)
@@ -51,7 +51,7 @@ public enum PairingCode {
   /// would show a different code.
   public static func make(_ a: String, _ b: String) -> String {
     let joined = [a, b].sorted().joined(separator: ":")
-    let digest = SHA256.hash(data: Data(joined.utf8))
+    let digest = SHA256Digest.hash(Data(joined.utf8))
     let value = digest.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
     return String(format: "%06u", value % 1_000_000)
   }

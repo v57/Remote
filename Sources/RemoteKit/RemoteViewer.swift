@@ -29,6 +29,15 @@ public final class RemoteViewer: @unchecked Sendable {
   public typealias DecoderFactory =
     @Sendable (@escaping @Sendable (VideoFrame) -> Void, @escaping @Sendable () -> Void) -> any VideoDecoder
 
+  /// VideoToolbox on Apple platforms; elsewhere the app passes its own.
+  public static let platformDecoder: DecoderFactory = { onFrame, onNeedsKeyframe in
+    #if canImport(VideoToolbox)
+    VideoToolboxDecoder(onFrame: onFrame, onNeedsKeyframe: onNeedsKeyframe)
+    #else
+    DroppingDecoder()
+    #endif
+  }
+
   private let deviceName: String
   /// The link in use; replaced when the session moves to a better one (the USB cable).
   private var connection: any Connection
@@ -80,7 +89,7 @@ public final class RemoteViewer: @unchecked Sendable {
   public init(
     deviceName: String, connection: any Connection, trust: any TrustStore, maxDimension: Int = 2560,
     maxFPS: Int = 60, window: UInt32 = 0,
-    makeDecoder: DecoderFactory = { VideoToolboxDecoder(onFrame: $0, onNeedsKeyframe: $1) }
+    makeDecoder: DecoderFactory = RemoteViewer.platformDecoder
   ) {
     self.window = window
     self.deviceName = deviceName
@@ -419,4 +428,10 @@ public final class RemoteViewer: @unchecked Sendable {
       onStateChange?(new)
     }
   }
+}
+
+/// Decodes nothing: the stand-in where a platform has no decoder yet.
+final class DroppingDecoder: VideoDecoder, @unchecked Sendable {
+  func decode(_ frame: EncodedFrame) {}
+  func invalidate() {}
 }

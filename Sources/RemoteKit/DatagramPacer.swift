@@ -88,7 +88,11 @@ final class DatagramPacer: @unchecked Sendable {
   }
 
   private static func sleep(nanoseconds: UInt64) {
+    #if os(Windows)
+    Thread.sleep(forTimeInterval: Double(nanoseconds) / 1_000_000_000)
+    #else
     var request = timespec(tv_sec: Int(nanoseconds / 1_000_000_000), tv_nsec: Int(nanoseconds % 1_000_000_000))
     nanosleep(&request, nil)
+    #endif
   }
 }

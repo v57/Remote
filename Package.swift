@@ -13,43 +13,81 @@ func v57(_ name: String) -> Package.Dependency {
 
 let library: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 let ui: [SwiftSetting] = [.swiftLanguageMode(.v6), .defaultIsolation(MainActor.self)]
+#if os(Windows) || os(Linux)
+let isApple = false
+#else
+let isApple = true
+#endif
+let apple = TargetDependencyCondition.when(platforms: [Platform.macOS, Platform.iOS])
+
+/// The layers every platform builds; Apple frameworks sit behind `canImport` inside them.
+var targets: [Target] = [
+  // Reed-Solomon's inner loop in C: fast even in Debug builds.
+  .target(name: "RemoteFECKernel"),
+  // Private macOS interfaces (virtual displays, SkyLight input), Objective-C so their declarations can be written down;
+  // an empty stub elsewhere, since SwiftPM resolves conditional dependencies on every platform.
+  .target(name: "RemoteMacPrivate", exclude: isApple ? ["Stub.c"] : ["RemoteMacPrivate.m"]),
+  .target(name: "RemoteCore", dependencies: ["RemoteFECKernel"], swiftSettings: library),
+  .target(name: "RemoteTransport", dependencies: ["RemoteCore"], swiftSettings: library),
+  .target(
+    name: "RemoteCapture", dependencies: ["RemoteCore", .target(name: "RemoteMacPrivate", condition: apple)],
+    swiftSettings: library),
+  .target(name: "RemoteCodec", dependencies: ["RemoteCore"], swiftSettings: library),
+  .target(
+    name: "RemoteInput", dependencies: ["RemoteCore", .target(name: "RemoteMacPrivate", condition: apple)],
+    swiftSettings: library),
+  .target(
+    name: "RemoteKit",
+    dependencies: ["RemoteCore", "RemoteTransport", "RemoteCapture", "RemoteCodec", "RemoteInput"],
+    swiftSettings: library),
+  .testTarget(name: "RemoteCoreTests", dependencies: ["RemoteCore"], swiftSettings: library),
+]
+var products: [Product] = [
+  .library(name: "RemoteCore", targets: ["RemoteCore"]),
+  .library(name: "RemoteTransport", targets: ["RemoteTransport"]),
+  .library(name: "RemoteCapture", targets: ["RemoteCapture"]),
+  .library(name: "RemoteCodec", targets: ["RemoteCodec"]),
+  .library(name: "RemoteInput", targets: ["RemoteInput"]),
+  .library(name: "RemoteKit", targets: ["RemoteKit"]),
+]
+var dependencies: [Package.Dependency] = []
+
+#if os(Windows)
+// The Windows host: msquic (the copy .NET ships) for QUIC the Apple viewers speak, Media Foundation's H.264
+// encoder, GDI capture and SendInput.
+targets += [
+  .target(
+    name: "CRemoteWindows",
+    cSettings: [.define("WIN32_LEAN_AND_MEAN"), .define("COBJMACROS"), .define("UNICODE"), .define("_UNICODE")],
+    linkerSettings: [
+      .linkedLibrary("mfplat"), .linkedLibrary("mfuuid"), .linkedLibrary("mf"), .linkedLibrary("ole32"),
+      .linkedLibrary("user32"), .linkedLibrary("gdi32"), .linkedLibrary("crypt32"), .linkedLibrary("dwmapi"),
+      .linkedLibrary("strmiids"),
+    ]),
+  .target(name: "RemoteWindows", dependencies: ["RemoteKit", "CRemoteWindows"], swiftSettings: library),
+  .executableTarget(name: "RemoteHostWindows", dependencies: ["RemoteWindows"], swiftSettings: library),
+]
+products += [.executable(name: "RemoteHostWindows", targets: ["RemoteHostWindows"])]
+#else
+targets += [
+  .target(
+    name: "RemoteUI", dependencies: ["RemoteKit", .product(name: "ComponentKit", package: "Component")],
+    swiftSettings: ui),
+  // A throwaway window that logs the events it gets, for the background-input and window-capture tests.
+  .executableTarget(name: "RemoteTestTarget", swiftSettings: library),
+  .testTarget(
+    name: "RemoteKitTests",
+    dependencies: ["RemoteKit", "RemoteTransport", "RemoteCodec", "RemoteCapture", "RemoteInput", "RemoteTestTarget"],
+    swiftSettings: library),
+]
+products += [.library(name: "RemoteUI", targets: ["RemoteUI"])]
+dependencies += [v57("Component")]
+#endif
 
 let package = Package(
   name: "Remote",
   platforms: [.macOS(.v14), .iOS(.v17)],
-  products: [
-    .library(name: "RemoteCore", targets: ["RemoteCore"]),
-    .library(name: "RemoteTransport", targets: ["RemoteTransport"]),
-    .library(name: "RemoteCapture", targets: ["RemoteCapture"]),
-    .library(name: "RemoteCodec", targets: ["RemoteCodec"]),
-    .library(name: "RemoteInput", targets: ["RemoteInput"]),
-    .library(name: "RemoteKit", targets: ["RemoteKit"]),
-    .library(name: "RemoteUI", targets: ["RemoteUI"]),
-  ],
-  dependencies: [v57("Component")],
-  targets: [
-    // Reed-Solomon's inner loop in C: fast even in Debug builds.
-    .target(name: "RemoteFECKernel"),
-    .target(name: "RemoteCore", dependencies: ["RemoteFECKernel"], swiftSettings: library),
-    .target(name: "RemoteTransport", dependencies: ["RemoteCore"], swiftSettings: library),
-    // Private macOS interfaces (virtual displays, SkyLight input), Objective-C so their declarations can be written down.
-    .target(name: "RemoteMacPrivate"),
-    .target(name: "RemoteCapture", dependencies: ["RemoteCore", "RemoteMacPrivate"], swiftSettings: library),
-    .target(name: "RemoteCodec", dependencies: ["RemoteCore"], swiftSettings: library),
-    .target(name: "RemoteInput", dependencies: ["RemoteCore", "RemoteMacPrivate"], swiftSettings: library),
-    .target(
-      name: "RemoteKit",
-      dependencies: ["RemoteCore", "RemoteTransport", "RemoteCapture", "RemoteCodec", "RemoteInput"],
-      swiftSettings: library),
-    .target(
-      name: "RemoteUI", dependencies: ["RemoteKit", .product(name: "ComponentKit", package: "Component")],
-      swiftSettings: ui),
-    // A throwaway window that logs the events it gets, for the background-input and window-capture tests.
-    .executableTarget(name: "RemoteTestTarget", swiftSettings: library),
-    .testTarget(name: "RemoteCoreTests", dependencies: ["RemoteCore"], swiftSettings: library),
-    .testTarget(
-      name: "RemoteKitTests",
-      dependencies: ["RemoteKit", "RemoteTransport", "RemoteCodec", "RemoteCapture", "RemoteInput", "RemoteTestTarget"],
-      swiftSettings: library),
-  ]
+  products: products,
+  dependencies: dependencies,
+  targets: targets
 )

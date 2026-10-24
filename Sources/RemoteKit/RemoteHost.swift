@@ -81,13 +81,22 @@ public final class RemoteHost: @unchecked Sendable {
   public init(
     configuration: Configuration, trust: any TrustStore, injector: any InputInjector,
     makeSource: @escaping @Sendable () -> any CaptureSource,
-    makeEncoder: @escaping EncoderFactory = { try VideoToolboxEncoder(settings: $0, onEncoded: $1) }
+    makeEncoder: @escaping EncoderFactory = RemoteHost.platformEncoder
   ) {
     self.configuration = configuration
     self.trust = trust
     self.injector = injector
     self.makeSource = makeSource
     self.makeEncoder = makeEncoder
+  }
+
+  /// VideoToolbox on Apple platforms; elsewhere the app passes its own (Media Foundation on Windows).
+  public static let platformEncoder: EncoderFactory = { settings, onEncoded in
+    #if canImport(VideoToolbox)
+    try VideoToolboxEncoder(settings: settings, onEncoded: onEncoded)
+    #else
+    throw RemoteHostError.noEncoder
+    #endif
   }
 
   /// The host's wired link-local addresses and port, sent to the viewer so it can move to a cable (set by the app,
@@ -194,7 +203,9 @@ public final class RemoteHost: @unchecked Sendable {
     var captureSize: (width: Int, height: Int)?
     var submittedFrames = 0
     var encodedFrames = 0
+    #if canImport(VideoToolbox)
     let scaler = FrameScaler()
+    #endif
     lazy var pacer = DatagramPacer { [weak self] packet in self?.lock.withLock({ self?.connection })?.sendDatagram(packet) }
     /// Another session's link this one now only forwards from (the viewer moved there).
     weak var movedInto: Session?
@@ -540,7 +551,11 @@ public final class RemoteHost: @unchecked Sendable {
         return ladder.scale
       }
       let (width, height) = ResolutionLadder.size(width: frame.width, height: frame.height, scale: scale)
+      #if canImport(VideoToolbox)
       return scaler.scale(frame, width: width, height: height)
+      #else
+      return frame  // no scaler here yet: the ladder's steps don't apply
+      #endif
     }
 
     /// Resends what the viewer asks for, ahead of the queue.
@@ -668,7 +683,9 @@ public final class RemoteHost: @unchecked Sendable {
       pacer.stop()
       lock.withLock { forwarder = nil }
       encoder?.invalidate()
+      #if canImport(VideoToolbox)
       scaler.invalidate()
+      #endif
       #if os(macOS)
       if let geometry = source?.geometry, geometry.processID == nil {
         (host.injector as? DisplayInjector)?.releaseAll(into: geometry)
@@ -679,4 +696,9 @@ public final class RemoteHost: @unchecked Sendable {
       host.ended(self)
     }
   }
+}
+
+public enum RemoteHostError: Error {
+  /// No video encoder on this platform: the app has to pass one.
+  case noEncoder
 }

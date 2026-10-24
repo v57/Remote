@@ -293,3 +293,12 @@ import Testing
     #expect(r == NormalizedRect(x: 0.7, y: 0, width: 0.3, height: 0.05))
   }
 }
+
+@Suite struct DigestTests {
+  @Test func sha256MatchesKnownValues() {
+    #expect(SHA256Digest.hex(Data()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    #expect(SHA256Digest.hex(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    let long = Data(repeating: 0x61, count: 1000)
+    #expect(SHA256Digest.hex(long) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")
+  }
+}
