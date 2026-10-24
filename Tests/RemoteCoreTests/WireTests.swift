@@ -5,11 +5,25 @@ import Testing
 @Suite struct WireTests {
   @Test func controlMessagesRoundTrip() throws {
     let messages: [ControlMessage] = [
-      .hello(Hello(role: .viewer, deviceName: "iPad Pro", codecs: [.hevc, .h264], maxDimension: 2732, maxFPS: 120)),
+      .hello(
+        Hello(
+          role: .viewer, deviceName: "iPad Pro", codecs: [.hevc, .h264], maxDimension: 2732, maxFPS: 120,
+          streamID: 0xDEAD_BEEF_0123, window: 4711)),
+      .streamSettings(StreamSettings(maxDimension: 1920, maxBitrate: 12_000_000, fps: 30, codec: .h264)),
+      .streamSettings(.automatic),
+      .viewport(NormalizedRect(x: 0.2, y: 0.4, width: 0.6, height: 0.2)),
+      .viewport(.none),
+      .listWindows,
+      .windows([WindowInfo(id: 9, app: "Safari", title: "YouTube", width: 1484, height: 1039)]),
+      .selectWindow(9),
       .pairing(.pending(code: "042917")),
       .pairing(.approved),
       .pairing(.denied),
       .streamStarted(StreamInfo(codec: .hevc, width: 2560, height: 1600, fps: 60, bitrate: 20_000_000)),
+      .streamStarted(
+        StreamInfo(
+          codec: .h264, width: 1280, height: 800, fps: 30, bitrate: 8_000_000, sourceWidth: 1484, sourceHeight: 1039,
+          window: 9, title: "YouTube")),
       .requestKeyframe,
       .ackLTR(0xDEAD_BEEF),
       .nack([NackEntry(frame: 7, block: 0, shards: [1, 4]), NackEntry(frame: 8, block: NackEntry.wholeFrame)]),
@@ -261,5 +275,20 @@ import Testing
     a.receive(r[2], now: 200_020)
     #expect(sink.frames.map(\.index) == [0, 2, 3, 4])
     #expect(a.lostFrames == 1)
+  }
+}
+
+@Suite struct RegionTests {
+  @Test func framesCarryTheirRegion() {
+    let (a, sink) = FrameAssemblerTests().assembler()
+    var f = FrameAssemblerTests().frame(0, key: true, size: 3000)
+    f.region = NormalizedRect(x: 0.2, y: 0.4, width: 0.6, height: 0.2)
+    for p in MediaPacket.packetize(f, maxDatagramSize: 1200) { a.receive(p, now: 0) }
+    #expect(sink.frames == [f])
+  }
+
+  @Test func clampingKeepsARegionInside() {
+    let r = NormalizedRect(x: 0.9, y: -0.2, width: 0.3, height: 0.01).clamped()
+    #expect(r == NormalizedRect(x: 0.7, y: 0, width: 0.3, height: 0.05))
   }
 }

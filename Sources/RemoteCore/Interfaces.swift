@@ -3,6 +3,37 @@ import Foundation
 // The layer boundaries. Every implementation (ScreenCaptureKit or a test pattern, VideoToolbox or a pass-through,
 // QUIC or a loopback) sits behind one of these, so a session can be assembled from any combination.
 
+/// A rectangle as fractions of the whole source (0...1, top-left origin): the part of a window or display a frame
+/// shows when the viewer zoomed in, or the part it looks at.
+public struct NormalizedRect: Sendable, Equatable {
+  public var x: Double
+  public var y: Double
+  public var width: Double
+  public var height: Double
+
+  public static let full = NormalizedRect(x: 0, y: 0, width: 1, height: 1)
+  /// Nothing: the viewer doesn't show the stream (another one is in front), so the host pauses it.
+  public static let none = NormalizedRect(x: 0, y: 0, width: 0, height: 0)
+
+  public init(x: Double, y: Double, width: Double, height: Double) {
+    self.x = x
+    self.y = y
+    self.width = width
+    self.height = height
+  }
+
+  public var isEmpty: Bool { width <= 0 || height <= 0 }
+  public var isFull: Bool { self == .full }
+
+  /// Kept inside 0...1, at least `minimum` across.
+  public func clamped(minimum: Double = 0.05) -> NormalizedRect {
+    guard !isEmpty else { return self }
+    let w = min(max(width, minimum), 1)
+    let h = min(max(height, minimum), 1)
+    return NormalizedRect(x: min(max(x, 0), 1 - w), y: min(max(y, 0), 1 - h), width: w, height: h)
+  }
+}
+
 /// A captured or decoded picture. `image` is the platform's surface: a `CVPixelBuffer` on Apple platforms.
 public struct VideoFrame: @unchecked Sendable {
   public let image: AnyObject
@@ -10,12 +41,15 @@ public struct VideoFrame: @unchecked Sendable {
   public let height: Int
   /// Host monotonic time in microseconds when the frame was captured.
   public let time: UInt64
+  /// The part of the source it shows (all of it unless the viewer zoomed in).
+  public var region: NormalizedRect
 
-  public init(image: AnyObject, width: Int, height: Int, time: UInt64) {
+  public init(image: AnyObject, width: Int, height: Int, time: UInt64, region: NormalizedRect = .full) {
     self.image = image
     self.width = width
     self.height = height
     self.time = time
+    self.region = region
   }
 }
 
@@ -56,10 +90,14 @@ public struct CaptureSettings: Sendable, Equatable {
   public var fps: Int
   /// The longest side of the captured picture in pixels; larger sources are scaled down.
   public var maxDimension: Int
+  /// The part of the source to capture, at up to `maxDimension`: zooming in on the viewer sends only what it shows,
+  /// at full detail.
+  public var region: NormalizedRect
 
-  public init(fps: Int = 60, maxDimension: Int = 2560) {
+  public init(fps: Int = 60, maxDimension: Int = 2560, region: NormalizedRect = .full) {
     self.fps = fps
     self.maxDimension = maxDimension
+    self.region = region
   }
 }
 
@@ -67,6 +105,8 @@ public protocol CaptureSource: AnyObject, Sendable {
   var name: String { get }
   /// Starts delivering frames on a background queue. Frames arrive only when the content changes.
   func start(_ settings: CaptureSettings, onFrame: @escaping @Sendable (VideoFrame) -> Void) async throws
+  /// Changes the frame rate, size or region while capturing; frames carry the region they show.
+  func update(_ settings: CaptureSettings) async
   func stop() async
   /// The most recent frame, re-encoded when the viewer asks for a keyframe while nothing changes.
   var lastFrame: VideoFrame? { get }

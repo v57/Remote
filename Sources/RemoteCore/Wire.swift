@@ -16,7 +16,8 @@ public enum Role: UInt8, Sendable {
 
 public struct Hello: Sendable, Equatable {
   /// 2: video datagrams with FEC (kind 0x02), LTR acknowledgements, loss reports, link addresses and NACKs.
-  public static let protocolVersion: UInt16 = 2
+  /// 3: stream ids (several streams per viewer), viewer stream settings, viewports, window lists and choices.
+  public static let protocolVersion: UInt16 = 3
 
   public var version: UInt16
   public var role: Role
@@ -26,10 +27,15 @@ public struct Hello: Sendable, Equatable {
   /// The viewer's preferred longest side and frame rate.
   public var maxDimension: UInt16
   public var maxFPS: UInt8
+  /// Which of this viewer's streams the connection carries: the same id over another link moves that stream there,
+  /// a new id is one more stream (another window).
+  public var streamID: UInt64
+  /// The window the viewer wants (0: whatever the host shares).
+  public var window: UInt32
 
   public init(
     version: UInt16 = Hello.protocolVersion, role: Role, deviceName: String, codecs: [VideoCodec],
-    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60
+    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0
   ) {
     self.version = version
     self.role = role
@@ -37,6 +43,44 @@ public struct Hello: Sendable, Equatable {
     self.codecs = codecs
     self.maxDimension = maxDimension
     self.maxFPS = maxFPS
+    self.streamID = streamID
+    self.window = window
+  }
+}
+
+/// What the viewer asks of a stream; 0 means automatic (the host adapts it, or uses its default).
+public struct StreamSettings: Sendable, Equatable {
+  /// The longest side of the picture in pixels.
+  public var maxDimension: UInt16
+  /// The highest bitrate, bits per second; the host still adapts below it.
+  public var maxBitrate: UInt32
+  public var fps: UInt8
+  public var codec: VideoCodec?
+
+  public static let automatic = StreamSettings(maxDimension: 0, maxBitrate: 0, fps: 0, codec: nil)
+
+  public init(maxDimension: UInt16 = 0, maxBitrate: UInt32 = 0, fps: UInt8 = 0, codec: VideoCodec? = nil) {
+    self.maxDimension = maxDimension
+    self.maxBitrate = maxBitrate
+    self.fps = fps
+    self.codec = codec
+  }
+}
+
+/// A window on the host a viewer can pick.
+public struct WindowInfo: Sendable, Equatable, Identifiable {
+  public var id: UInt32
+  public var app: String
+  public var title: String
+  public var width: UInt16
+  public var height: UInt16
+
+  public init(id: UInt32, app: String, title: String, width: UInt16, height: UInt16) {
+    self.id = id
+    self.app = app
+    self.title = title
+    self.width = width
+    self.height = height
   }
 }
 
@@ -49,17 +93,31 @@ public enum PairingState: Sendable, Equatable {
 
 public struct StreamInfo: Sendable, Equatable {
   public var codec: VideoCodec
+  /// The encoded picture (a zoomed-in region, or a scaled-down whole).
   public var width: UInt16
   public var height: UInt16
   public var fps: UInt8
   public var bitrate: UInt32
+  /// The whole source's size (points), for its shape and to place a region in it.
+  public var sourceWidth: UInt16
+  public var sourceHeight: UInt16
+  /// The window shown (0: a display or a test pattern), and its name.
+  public var window: UInt32
+  public var title: String
 
-  public init(codec: VideoCodec, width: UInt16, height: UInt16, fps: UInt8, bitrate: UInt32) {
+  public init(
+    codec: VideoCodec, width: UInt16, height: UInt16, fps: UInt8, bitrate: UInt32, sourceWidth: UInt16 = 0,
+    sourceHeight: UInt16 = 0, window: UInt32 = 0, title: String = ""
+  ) {
     self.codec = codec
     self.width = width
     self.height = height
     self.fps = fps
     self.bitrate = bitrate
+    self.sourceWidth = sourceWidth == 0 ? width : sourceWidth
+    self.sourceHeight = sourceHeight == 0 ? height : sourceHeight
+    self.window = window
+    self.title = title
   }
 }
 
@@ -168,6 +226,15 @@ public enum ControlMessage: Sendable, Equatable {
   /// Resend these shards: a frame that lost more than its parity can still arrive in a round trip, instead of
   /// costing a recovery frame.
   case nack([NackEntry])
+  /// The viewer's settings for this stream (resolution, bitrate cap, frame rate, codec).
+  case streamSettings(StreamSettings)
+  /// The part of the source the viewer shows: only that is sent, at full detail. Empty pauses the stream.
+  case viewport(NormalizedRect)
+  /// The viewer asks which windows it may pick; the host answers with `windows` (empty when it shares one thing).
+  case listWindows
+  case windows([WindowInfo])
+  /// Show this window in this stream instead.
+  case selectWindow(UInt32)
   case input(InputEvent)
   case ping(UInt64)
   case pong(UInt64)
@@ -186,6 +253,10 @@ public struct WireWriter {
   public mutating func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
   public mutating func u64(_ v: UInt64) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
   public mutating func f32(_ v: Float) { u32(v.bitPattern) }
+  /// A normalized rectangle as four 16-bit fractions.
+  public mutating func rect(_ r: NormalizedRect) {
+    for v in [r.x, r.y, r.width, r.height] { u16(UInt16((min(max(v, 0), 1) * 65_535).rounded())) }
+  }
   public mutating func bool(_ v: Bool) { u8(v ? 1 : 0) }
   public mutating func bytes(_ d: Data) { data.append(d) }
   /// A string with a 16-bit length prefix.
@@ -231,6 +302,10 @@ public struct WireReader {
   public mutating func u32() throws -> UInt32 { try integer(UInt32.self) }
   public mutating func u64() throws -> UInt64 { try integer(UInt64.self) }
   public mutating func f32() throws -> Float { Float(bitPattern: try u32()) }
+  public mutating func rect() throws -> NormalizedRect {
+    let v = try (0..<4).map { _ in Double(try u16()) / 65_535 }
+    return NormalizedRect(x: v[0], y: v[1], width: v[2], height: v[3])
+  }
   public mutating func bool() throws -> Bool { try u8() != 0 }
   public mutating func bytes(_ n: Int) throws -> Data { try take(n) }
   public mutating func rest() -> Data { (try? take(remaining)) ?? Data() }
@@ -242,7 +317,8 @@ public struct WireReader {
 
 extension ControlMessage {
   enum Tag: UInt8 {
-    case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links, nack
+    case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links, nack, streamSettings, viewport, listWindows, windows,
+      selectWindow
   }
 
   public func encoded() -> Data {
@@ -257,6 +333,8 @@ extension ControlMessage {
       for c in h.codecs { w.u8(c.rawValue) }
       w.u16(h.maxDimension)
       w.u8(h.maxFPS)
+      w.u64(h.streamID)
+      w.u32(h.window)
     case .pairing(let p):
       w.u8(Tag.pairing.rawValue)
       switch p {
@@ -271,6 +349,34 @@ extension ControlMessage {
       w.u16(s.height)
       w.u8(s.fps)
       w.u32(s.bitrate)
+      w.u16(s.sourceWidth)
+      w.u16(s.sourceHeight)
+      w.u32(s.window)
+      w.string(s.title)
+    case .streamSettings(let settings):
+      w.u8(Tag.streamSettings.rawValue)
+      w.u16(settings.maxDimension)
+      w.u32(settings.maxBitrate)
+      w.u8(settings.fps)
+      w.u8(settings.codec?.rawValue ?? 0)
+    case .viewport(let rect):
+      w.u8(Tag.viewport.rawValue)
+      w.rect(rect)
+    case .listWindows:
+      w.u8(Tag.listWindows.rawValue)
+    case .windows(let list):
+      w.u8(Tag.windows.rawValue)
+      w.u16(UInt16(min(list.count, Int(UInt16.max))))
+      for window in list.prefix(Int(UInt16.max)) {
+        w.u32(window.id)
+        w.string(window.app)
+        w.string(window.title)
+        w.u16(window.width)
+        w.u16(window.height)
+      }
+    case .selectWindow(let id):
+      w.u8(Tag.selectWindow.rawValue)
+      w.u32(id)
     case .requestKeyframe:
       w.u8(Tag.requestKeyframe.rawValue)
     case .ackLTR(let token):
@@ -327,7 +433,9 @@ extension ControlMessage {
       var codecs: [VideoCodec] = []
       for _ in 0..<count { if let c = VideoCodec(rawValue: try r.u8()) { codecs.append(c) } }
       self = .hello(
-        Hello(version: version, role: role, deviceName: name, codecs: codecs, maxDimension: try r.u16(), maxFPS: try r.u8()))
+        Hello(
+          version: version, role: role, deviceName: name, codecs: codecs, maxDimension: try r.u16(), maxFPS: try r.u8(),
+          streamID: try r.u64(), window: try r.u32()))
     case .pairing:
       switch try r.u8() {
       case 0: self = .pairing(.pending(code: try r.string()))
@@ -338,7 +446,25 @@ extension ControlMessage {
     case .streamStarted:
       guard let codec = VideoCodec(rawValue: try r.u8()) else { throw WireError.invalidValue }
       self = .streamStarted(
-        StreamInfo(codec: codec, width: try r.u16(), height: try r.u16(), fps: try r.u8(), bitrate: try r.u32()))
+        StreamInfo(
+          codec: codec, width: try r.u16(), height: try r.u16(), fps: try r.u8(), bitrate: try r.u32(),
+          sourceWidth: try r.u16(), sourceHeight: try r.u16(), window: try r.u32(), title: try r.string()))
+    case .streamSettings:
+      let dimension = try r.u16()
+      let bitrate = try r.u32()
+      let fps = try r.u8()
+      let codec = VideoCodec(rawValue: try r.u8())
+      self = .streamSettings(StreamSettings(maxDimension: dimension, maxBitrate: bitrate, fps: fps, codec: codec))
+    case .viewport: self = .viewport(try r.rect())
+    case .listWindows: self = .listWindows
+    case .windows:
+      var list: [WindowInfo] = []
+      for _ in 0..<Int(try r.u16()) {
+        list.append(
+          WindowInfo(id: try r.u32(), app: try r.string(), title: try r.string(), width: try r.u16(), height: try r.u16()))
+      }
+      self = .windows(list)
+    case .selectWindow: self = .selectWindow(try r.u32())
     case .requestKeyframe: self = .requestKeyframe
     case .ackLTR: self = .ackLTR(try r.u32())
     case .lossReport:

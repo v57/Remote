@@ -12,6 +12,8 @@ public struct EncodedFrame: Sendable, Equatable {
   public var isRefresh: Bool
   /// A long-term reference the viewer should acknowledge once it has decoded this frame.
   public var ltrToken: UInt32?
+  /// The part of the source the picture shows.
+  public var region: NormalizedRect = .full
   /// Parameter sets (VPS/SPS/PPS, or the AV1 sequence header) on keyframes, so a decoder can start there.
   public var parameterSets: [Data]
   /// The sample data, length-prefixed NAL units as VideoToolbox writes them.
@@ -122,8 +124,9 @@ public enum MediaPacket {
   static func body(of frame: EncodedFrame) -> Data {
     var body = WireWriter()
     body.u8(frame.codec.rawValue)
-    body.u8(frame.ltrToken == nil ? 0 : 1)
+    body.u8((frame.ltrToken == nil ? 0 : 1) | (frame.region.isFull ? 0 : 2))
     if let token = frame.ltrToken { body.u32(token) }
+    if !frame.region.isFull { body.rect(frame.region) }
     body.u8(UInt8(frame.parameterSets.count))
     for p in frame.parameterSets {
       body.u16(UInt16(p.count))
@@ -138,15 +141,19 @@ public enum MediaPacket {
     guard let raw = try? r.u8(), let codec = VideoCodec(rawValue: raw), let bodyFlags = try? r.u8() else { return nil }
     var token: UInt32?
     if bodyFlags & 1 != 0 { guard let t = try? r.u32() else { return nil }; token = t }
+    var region = NormalizedRect.full
+    if bodyFlags & 2 != 0 { guard let rect = try? r.rect() else { return nil }; region = rect }
     guard let n = try? r.u8() else { return nil }
     var sets: [Data] = []
     for _ in 0..<n {
       guard let len = try? r.u16(), let p = try? r.bytes(Int(len)) else { return nil }
       sets.append(Data(p))
     }
-    return EncodedFrame(
+    var frame = EncodedFrame(
       index: index, time: time, codec: codec, isKeyframe: flags & 1 != 0, isRefresh: flags & 2 != 0, ltrToken: token,
       parameterSets: sets, data: Data(r.rest()))
+    frame.region = region
+    return frame
   }
 }
 
