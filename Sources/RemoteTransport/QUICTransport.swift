@@ -47,6 +47,11 @@ public enum QUICTransport {
   public static func connect(to endpoint: NWEndpoint, identity: DeviceIdentity) -> any Connection {
     QUICConnection(client: endpoint, identity: identity)
   }
+
+  /// Whether `connection` runs over a wired link (the USB cable, Ethernet).
+  public static func usesWiredLink(_ connection: any Connection) -> Bool {
+    (connection as? QUICConnection)?.usesWiredLink ?? false
+  }
 }
 
 final class QUICConnection: Connection, @unchecked Sendable {
@@ -69,6 +74,9 @@ final class QUICConnection: Connection, @unchecked Sendable {
     self.isServer = false
     self.clientEndpoint = endpoint
   }
+
+  /// Connected to a link-local address: over a wired link (Network.framework gives such links no interface type).
+  var usesWiredLink: Bool { WiredLinks.isLinkLocal(clientEndpoint) }
 
   init(server group: NWConnectionGroup, identity: DeviceIdentity) {
     self.identity = identity
