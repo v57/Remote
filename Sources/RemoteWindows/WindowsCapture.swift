@@ -75,9 +75,12 @@ public final class GDICaptureSource: CaptureSource, @unchecked Sendable {
     // Where on screen this is, for input (pixels: the host is DPI aware).
     var origin = (x: 0, y: 0)
     if let window {
-      var rect = RECT()
-      GetWindowRect(window, &rect)
-      origin = (Int(rect.left), Int(rect.top))
+      var x: Int32 = 0
+      var y: Int32 = 0
+      var w: Int32 = 0
+      var h: Int32 = 0
+      rw_window_bounds(UnsafeMutableRawPointer(window), &x, &y, &w, &h)
+      origin = (Int(x), Int(y))
     } else {
       origin = (Int(GetSystemMetrics(SM_XVIRTUALSCREEN)), Int(GetSystemMetrics(SM_YVIRTUALSCREEN)))
     }
@@ -154,10 +157,13 @@ public enum WindowsWindows {
       if cloaked != 0 { return nil }
       let title = title(of: hwnd)
       guard !title.isEmpty else { return nil }
-      var rect = RECT()
-      GetWindowRect(hwnd, &rect)
-      let width = Int(rect.right - rect.left)
-      let height = Int(rect.bottom - rect.top)
+      var x: Int32 = 0
+      var y: Int32 = 0
+      var w: Int32 = 0
+      var h: Int32 = 0
+      rw_window_bounds(UnsafeMutableRawPointer(hwnd), &x, &y, &w, &h)
+      let width = Int(w)
+      let height = Int(h)
       guard width >= 120, height >= 80 else { return nil }
       return WindowInfo(
         id: UInt32(UInt(bitPattern: hwnd)), app: app(of: hwnd), title: title, width: UInt16(clamping: width),

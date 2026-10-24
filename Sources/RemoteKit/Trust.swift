@@ -56,3 +56,29 @@ public enum PairingCode {
     return String(format: "%06u", value % 1_000_000)
   }
 }
+
+/// Approvals in a JSON file, written on every change: for a console host that usually ends by being killed, before
+/// UserDefaults would have saved.
+public final class FileTrustStore: TrustStore, @unchecked Sendable {
+  private let url: URL
+  private let lock = NSLock()
+  private var entries: [String: String]
+
+  public init(url: URL) {
+    self.url = url
+    entries = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))) ?? [:]
+  }
+
+  public func isTrusted(_ fingerprint: String) -> Bool { lock.withLock { entries[fingerprint] != nil } }
+  public func trust(_ fingerprint: String, name: String) { update { $0[fingerprint] = name } }
+  public func revoke(_ fingerprint: String) { update { $0[fingerprint] = nil } }
+  public var trusted: [String: String] { lock.withLock { entries } }
+
+  private func update(_ change: (inout [String: String]) -> Void) {
+    lock.withLock {
+      change(&entries)
+      try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try? JSONEncoder().encode(entries).write(to: url, options: .atomic)
+    }
+  }
+}

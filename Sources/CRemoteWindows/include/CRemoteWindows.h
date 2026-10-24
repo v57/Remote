@@ -85,6 +85,8 @@ void rw_bgra_to_nv12(const uint8_t *bgra, int32_t stride, int32_t sourceWidth, i
 /// A window's pixels (PrintWindow with PW_RENDERFULLCONTENT: covered windows too), or the whole virtual screen
 /// when `window` is NULL. Fills `width`, `height` and `stride`; returns a buffer to free with `rw_free`, or NULL.
 uint8_t *rw_capture(void *window, int32_t *width, int32_t *height, int32_t *stride);
+/// The visible part of a window in screen pixels (without the invisible resize borders); 0 if it's gone.
+int32_t rw_window_bounds(void *window, int32_t *x, int32_t *y, int32_t *width, int32_t *height);
 void rw_free(void *pointer);
 
 #ifdef __cplusplus

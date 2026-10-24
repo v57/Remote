@@ -63,8 +63,12 @@ if let title = value("--window") {
 let configuration = RemoteHost.Configuration(
   deviceName: deviceName, fingerprint: identity.fingerprint, codecs: [.h264], bitrate: bitrate, fps: fps,
   maxDimension: maxDimension, scalesResolution: false)
+/// The viewers let in before, in %APPDATA%\v57\Remote.
+let trust = FileTrustStore(
+  url: URL(fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"] ?? NSTemporaryDirectory())
+    .appendingPathComponent("v57").appendingPathComponent("Remote").appendingPathComponent("trusted-viewers.json"))
 let host = RemoteHost(
-  configuration: configuration, trust: DefaultsTrustStore(key: "RemoteTrustedViewers"), injector: WindowsInputInjector(),
+  configuration: configuration, trust: trust, injector: WindowsInputInjector(),
   makeSource: { [shared = shared.map { UInt(bitPattern: $0) }] in GDICaptureSource(window: shared.flatMap { HWND(bitPattern: $0) }) },
   makeEncoder: { settings, onEncoded in try MediaFoundationEncoder(settings: settings, onEncoded: onEncoded) })
 if value("--window") == nil, !arguments.contains("--desktop") {
