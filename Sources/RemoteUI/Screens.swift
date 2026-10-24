@@ -59,7 +59,7 @@ struct SessionStatus: View {
         LiveIcon(systemImage: "checkmark.shield", status: .working, size: 48)
         Text("Approve this device on \(hostName)").kitFont(.headline)
         Text("Check that it shows the same code.").kitFont(.caption)
-        KitSafetyCode(code, columns: 3)
+        PairingCodeView(code: code)
       case .waitingForStream, .streaming:
         LiveIcon(systemImage: "display", status: .working, size: 48)
         Text("Starting the stream…").kitFont(.headline)
@@ -72,6 +72,16 @@ struct SessionStatus: View {
     .padding(24)
     .frame(maxWidth: 360)
     .kitSurface(.card)
+  }
+}
+
+/// The six-digit pairing code as two groups of three (KitSafetyCode groups by five).
+struct PairingCodeView: View {
+  let code: String
+
+  var body: some View {
+    let digits = Array(code.filter { $0.isASCII && $0.isNumber })
+    KitSafetyCode(groups: stride(from: 0, to: digits.count, by: 3).map { String(digits[$0..<min($0 + 3, digits.count)]) })
   }
 }
 
@@ -195,7 +205,7 @@ public struct HostPanel: View {
         set: { if !$0 { controller.pendingRequest?.deny(); controller.pendingRequest = nil } }),
       message: "Check that it shows the same code.", systemImage: "checkmark.shield", confirm: "Allow"
     ) {
-      KitSafetyCode(controller.pendingRequest?.code ?? "", columns: 3)
+      PairingCodeView(code: controller.pendingRequest?.code ?? "")
     } action: {
       controller.pendingRequest?.approve()
       controller.pendingRequest = nil
