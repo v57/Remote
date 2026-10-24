@@ -14,6 +14,19 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
   private var index: UInt32 = 0
   private let onEncoded: @Sendable (EncodedFrame) -> Void
   public private(set) var isLowLatency = false
+  /// Long-term references (Ideas/Remote Codecs.md): the encoder marks some frames for the viewer to acknowledge,
+  /// and after a loss encodes a P-frame from an acknowledged one instead of a keyframe.
+  public private(set) var usesLTR = false
+  /// Tokens the viewer acknowledged since the latest keyframe (a keyframe clears the decoder's references). Its own
+  /// lock: VideoToolbox may call the output handler inside the encode call, which holds `lock`.
+  private let ackLock = NSLock()
+  nonisolated(unsafe) private var acknowledgedTokens: Set<UInt32> = []
+  private var acknowledged: Set<UInt32> {
+    get { ackLock.withLock { acknowledgedTokens } }
+    set { ackLock.withLock { acknowledgedTokens = newValue } }
+  }
+  private var hasAcknowledged: Bool { !acknowledged.isEmpty }
+  private var lastTime: UInt64 = 0
 
   public init(settings: EncoderSettings, onEncoded: @escaping @Sendable (EncodedFrame) -> Void) throws {
     self.settings = settings
@@ -59,6 +72,9 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     if !isLowLatency {
       set(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, Int32.max as CFNumber)
     }
+    usesLTR = isLowLatency
+      && VTSessionSetProperty(session, key: kVTCompressionPropertyKey_EnableLTR, value: kCFBooleanTrue) == noErr
+    acknowledged = []
     VTCompressionSessionPrepareToEncodeFrames(session)
     self.session = session
   }
@@ -67,8 +83,26 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     VTSessionSetProperty(session, key: key, value: value)
   }
 
-  public func encode(_ frame: VideoFrame, forceKeyframe: Bool) {
+  private func keyframeEncoded() {
+    ackLock.withLock { acknowledgedTokens = [] }
+  }
+
+  public func acknowledge(ltrToken: UInt32) {
+    guard lock.withLock({ usesLTR }) else { return }
+    ackLock.withLock { _ = acknowledgedTokens.insert(ltrToken) }
+  }
+
+  public func encode(_ frame: VideoFrame, request: EncodeRequest) {
     lock.lock()
+    // A keyframe clears the decoder's references, but VideoToolbox keeps treating long-term references acknowledged
+    // before it as usable, and the frames after it, and every refresh, failed to decode on the iPad. A fresh session
+    // starts without them.
+    let wantsKeyframe = request == .keyframe || (request == .recovery && !hasAcknowledged)
+    if wantsKeyframe, usesLTR, hasAcknowledged || index > 0, let session {
+      VTCompressionSessionInvalidate(session)
+      self.session = nil
+      try? makeSession()
+    }
     if frame.width != settings.width || frame.height != settings.height {
       if let session { VTCompressionSessionInvalidate(session) }
       session = nil
@@ -79,19 +113,40 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     guard let session else { lock.unlock(); return }
     index &+= 1
     let frameIndex = index
-    let force = forceKeyframe || frameIndex == 1
-    lock.unlock()
+    var options: [CFString: Any] = [:]
+    var refresh = false
+    if request != .normal {
+      remoteLog("encoder", "\(request) for frame \(frameIndex): ltr \(usesLTR), acknowledged \(hasAcknowledged)")
+    }
+    if request == .keyframe || frameIndex == 1 || (request == .recovery && !hasAcknowledged) {
+      options[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
+    } else if request == .recovery {
+      options[kVTEncodeFrameOptionKey_ForceLTRRefresh] = kCFBooleanTrue
+      refresh = true
+    }
+    // Every frame carries the whole current set, so references from before a keyframe drop out of it.
+    if usesLTR {
+      options[kVTEncodeFrameOptionKey_AcknowledgedLTRTokens] = acknowledged.map { NSNumber(value: $0) }
+    }
+    // Numbering and submitting under one lock: a recovery request re-encodes the last frame from another thread,
+    // and frames numbered in one order but coded in another can't be decoded (every P-frame after a recovery
+    // keyframe failed on the iPad). Timestamps only go up, even for the same picture encoded again.
+    defer { lock.unlock() }
+    let time = max(frame.time, lastTime + 1)
+    lastTime = time
 
     let codec = settings.codec
-    let properties: CFDictionary? = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+    let properties: CFDictionary? = options.isEmpty ? nil : options as CFDictionary
     let image = frame.image as! CVPixelBuffer
-    let time = frame.time
     VTCompressionSessionEncodeFrame(
       session, imageBuffer: image, presentationTimeStamp: CMTime(value: CMTimeValue(time), timescale: 1_000_000),
       duration: .invalid, frameProperties: properties, infoFlagsOut: nil
-    ) { [onEncoded] status, _, sample in
-      guard status == noErr, let sample, let encoded = Self.package(sample, index: frameIndex, time: time, codec: codec)
+    ) { [weak self, onEncoded] status, _, sample in
+      guard status == noErr, let sample,
+        var encoded = Self.package(sample, index: frameIndex, time: time, codec: codec)
       else { return }
+      encoded.isRefresh = refresh && !encoded.isKeyframe
+      if encoded.isKeyframe { self?.keyframeEncoded() }
       onEncoded(encoded)
     }
   }
@@ -123,9 +178,11 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     guard copied == kCMBlockBufferNoErr else { return nil }
     let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
     let notSync = attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false
+    let token = (attachments?.first?[kVTSampleAttachmentKey_RequireLTRAcknowledgementToken] as? NSNumber)?.uint32Value
     var sets: [Data] = []
     if !notSync, let format = sample.formatDescription { sets = parameterSets(of: format, codec: codec) }
-    return EncodedFrame(index: index, time: time, codec: codec, isKeyframe: !notSync, parameterSets: sets, data: data)
+    return EncodedFrame(
+      index: index, time: time, codec: codec, isKeyframe: !notSync, ltrToken: token, parameterSets: sets, data: data)
   }
 
   static func parameterSets(of format: CMFormatDescription, codec: VideoCodec) -> [Data] {

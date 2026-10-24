@@ -29,6 +29,7 @@ public final class VideoToolboxDecoder: VideoDecoder, @unchecked Sendable {
     }
     guard let session, let format else {
       lock.unlock()
+      remoteLog("decoder", "frame \(frame.index) before any keyframe")
       onNeedsKeyframe()
       return
     }
@@ -38,16 +39,22 @@ public final class VideoToolboxDecoder: VideoDecoder, @unchecked Sendable {
     let time = frame.time
     let onFrame = onFrame
     let onNeedsKeyframe = onNeedsKeyframe
+    let kind = frame.isKeyframe ? "keyframe" : frame.isRefresh ? "refresh" : "frame"
+    let index = frame.index
     let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
       status, _, image, _, _ in
       guard status == noErr, let image else {
+        remoteLog("decoder", "\(kind) \(index) failed: \(status)")
         onNeedsKeyframe()
         return
       }
       onFrame(
         VideoFrame(image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: time))
     }
-    if status != noErr { onNeedsKeyframe() }
+    if status != noErr {
+      remoteLog("decoder", "\(kind) \(index) rejected: \(status)")
+      onNeedsKeyframe()
+    }
   }
 
   private func makeSession(sets: [Data], codec: VideoCodec) {
