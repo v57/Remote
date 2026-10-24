@@ -1,5 +1,7 @@
 // A window for testing background input and window capture without touching anyone's real apps. It logs every
 // event it receives to the file named by its first argument, one line each, and repaints a counter.
+// `<log> text <file> [points per second]` shows the file instead, in small monospaced type at 1280×800 points,
+// scrolling at that speed: text-heavy content, still or moving, to judge sharpness on a viewer.
 #if os(macOS)
 import AppKit
 
@@ -36,13 +38,37 @@ let window = NSWindow(
   contentRect: NSRect(x: 80, y: 80, width: 640, height: 400), styleMask: [.titled, .closable, .miniaturizable, .resizable],
   backing: .buffered, defer: false)
 window.title = "Remote Test Target"
-let view = TargetView()
-window.contentView = view
-window.orderFront(nil)
-record("ready \(window.windowNumber)")
-Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
-  view.counter += 1
-  view.needsDisplay = true
+let arguments = CommandLine.arguments
+if arguments.count > 3, arguments[2] == "text" {
+  window.setContentSize(NSSize(width: 1280, height: 800))
+  let scroll = NSTextView.scrollableTextView()
+  let text = scroll.documentView as! NSTextView
+  text.isEditable = false
+  text.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+  text.string = (try? String(contentsOfFile: arguments[3], encoding: .utf8)) ?? "No text at \(arguments[3])"
+  window.contentView = scroll
+  window.orderFront(nil)
+  record("ready \(window.windowNumber)")
+  let speed = arguments.count > 4 ? Double(arguments[4]) ?? 0 : 0
+  if speed > 0 {
+    Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in
+      let clip = scroll.contentView
+      let end = max(text.frame.height - clip.bounds.height, 0)
+      var y = clip.bounds.origin.y + speed / 60
+      if y > end { y = 0 }
+      clip.scroll(to: NSPoint(x: 0, y: y))
+      scroll.reflectScrolledClipView(clip)
+    }
+  }
+} else {
+  let view = TargetView()
+  window.contentView = view
+  window.orderFront(nil)
+  record("ready \(window.windowNumber)")
+  Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+    view.counter += 1
+    view.needsDisplay = true
+  }
 }
 NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in
   record("becameKey")

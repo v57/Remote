@@ -146,6 +146,10 @@ public final class HostController {
   public var advertises = true
   /// Accept connections from this Mac only.
   public var loopbackOnly = false
+  /// The highest bitrate to stream at, bits per second (nil: the host's default).
+  public var bitrate: Int?
+  /// Send a smaller picture, for the viewer to upscale, when the bitrate is too low for a sharp full-size one.
+  public var scalesResolution = true
 
   private var host: RemoteHost?
   private var listener: QUICListener?
@@ -181,7 +185,12 @@ public final class HostController {
       let stress = stressPattern
       let injector: any InputInjector = useTestPattern ? RecordingInjector() : MacInputInjector()
       let host = RemoteHost(
-        configuration: .init(deviceName: Device.name, fingerprint: identity.fingerprint),
+        configuration: {
+          var configuration = RemoteHost.Configuration(deviceName: Device.name, fingerprint: identity.fingerprint)
+          if let bitrate { configuration.bitrate = bitrate }
+          configuration.scalesResolution = scalesResolution
+          return configuration
+        }(),
         trust: trust, injector: injector,
         makeSource: {
           switch source {

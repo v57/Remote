@@ -6,7 +6,9 @@ import RemoteUI
 /// pattern at 2560×1600 with moving noise, which keeps the stream at its bitrate cap); with `window`,
 /// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|hidden` where it goes,
 /// `-RemoteAutoApprove YES` approves every viewer, `-RemoteConnect host:port` opens a session,
-/// `-RemoteLocalOnly YES` shares to this Mac only, without Bonjour (no local network or firewall prompts).
+/// `-RemoteLocalOnly YES` shares to this Mac only, without Bonjour (no local network or firewall prompts),
+/// `-RemoteBitrate <bits per second>` caps the stream's bitrate and `-RemoteScaling NO` keeps the full resolution
+/// however low it goes (to compare with a smaller picture upscaled on the viewer).
 enum DebugLaunch {
   static func apply(host: HostController, connect: (DiscoveredHost) -> Void) {
     #if DEBUG
@@ -16,6 +18,9 @@ enum DebugLaunch {
       host.advertises = false
       host.loopbackOnly = true
     }
+    let bitrate = defaults.integer(forKey: "RemoteBitrate")
+    if bitrate > 0 { host.bitrate = bitrate }
+    if defaults.object(forKey: "RemoteScaling") != nil { host.scalesResolution = defaults.bool(forKey: "RemoteScaling") }
     if let share = defaults.string(forKey: "RemoteShare") {
       host.source = share == "test" || share == "stress" ? .testPattern : share == "window" ? .window : .display
       host.stressPattern = share == "stress"
