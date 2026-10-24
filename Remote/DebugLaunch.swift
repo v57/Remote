@@ -2,7 +2,8 @@ import Foundation
 import RemoteUI
 
 /// Debug builds take launch arguments for runs without clicking:
-/// `-RemoteShare display|test|window` starts sharing (the test pattern needs no permission); with `window`,
+/// `-RemoteShare display|test|stress|window` starts sharing (the test pattern needs no permission; `stress` is the
+/// pattern at 2560×1600 with moving noise, which keeps the stream at its bitrate cap); with `window`,
 /// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|hidden` where it goes,
 /// `-RemoteAutoApprove YES` approves every viewer, `-RemoteConnect host:port` opens a session,
 /// `-RemoteLocalOnly YES` shares to this Mac only, without Bonjour (no local network or firewall prompts).
@@ -16,7 +17,8 @@ enum DebugLaunch {
       host.loopbackOnly = true
     }
     if let share = defaults.string(forKey: "RemoteShare") {
-      host.source = share == "test" ? .testPattern : share == "window" ? .window : .display
+      host.source = share == "test" || share == "stress" ? .testPattern : share == "window" ? .window : .display
+      host.stressPattern = share == "stress"
       if host.source == .window {
         host.reloadWindows()
         let app = defaults.string(forKey: "RemoteWindow") ?? ""

@@ -95,6 +95,7 @@ struct StatsBadge: View {
       if let rtt = stats.roundTrip { Text(String(format: "%.1f ms", rtt)) }
       if stats.lossRate > 0 { Text(String(format: "%.1f%% loss", stats.lossRate * 100)) }
       if stats.repairedFrames > 0 { Text("\(stats.repairedFrames) repaired") }
+      if stats.resentFrames > 0 { Text("\(stats.resentFrames) resent") }
       if stats.lostFrames > 0 { Text("\(stats.lostFrames) lost") }
     }
     .kitFont(.caption)

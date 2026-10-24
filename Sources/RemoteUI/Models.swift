@@ -56,9 +56,15 @@ public final class ViewerSession: Identifiable {
       // `RemoteStayOnLink` (Debug) keeps it where it is, to measure Wi-Fi.
       let stays = UserDefaults.standard.bool(forKey: "RemoteStayOnLink")
         || ProcessInfo.processInfo.environment["RemoteStayOnLink"] != nil
+      // If the link fails (the cable unplugged), reach the host again the way this session first did.
+      let endpoint = host.endpoint
+      viewer.reconnect = { QUICTransport.connect(to: endpoint, identity: identity) }
       viewer.onLinks = { [weak self, weak viewer] links in
         guard !stays, !QUICTransport.usesWiredLink(connection) else { return }
-        let finder = WiredLinkFinder(links: links, identity: identity) { [weak viewer] in viewer?.move(to: $0) }
+        let finder = WiredLinkFinder(links: links, identity: identity) { [weak viewer] links in
+          guard let viewer, !QUICTransport.usesWiredLink(viewer.currentLink) else { return links.forEach { $0.close() } }
+          viewer.move(to: links)
+        }
         Task { @MainActor in
           self?.linkFinder?.stop()
           self?.linkFinder = finder
@@ -134,6 +140,8 @@ public final class HostController {
   public private(set) var port: UInt16?
   /// Debug builds can approve every viewer, for automated runs.
   public var approvesEveryone = false
+  /// The test pattern at 2560×1600 with moving noise, so the stream runs at its bitrate cap (Debug, for link tests).
+  public var stressPattern = false
   /// Advertise over Bonjour (off for runs against the simulator, which connects by address).
   public var advertises = true
   /// Accept connections from this Mac only.
@@ -170,13 +178,14 @@ public final class HostController {
       }
       let placement: WindowCaptureSource.Placement = usesVirtualDisplay ? .virtualDisplay : .inPlace
       let source = source
+      let stress = stressPattern
       let injector: any InputInjector = useTestPattern ? RecordingInjector() : MacInputInjector()
       let host = RemoteHost(
         configuration: .init(deviceName: Device.name, fingerprint: identity.fingerprint),
         trust: trust, injector: injector,
         makeSource: {
           switch source {
-          case .testPattern: SyntheticSource()
+          case .testPattern: stress ? SyntheticSource(width: 2560, height: 1600, noise: true) : SyntheticSource()
           case .display: ScreenCaptureSource()
           case .window: WindowCaptureSource(window: window!, placement: placement)
           }

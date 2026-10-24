@@ -17,9 +17,14 @@ public final class SyntheticSource: CaptureSource, @unchecked Sendable {
   private var latest: VideoFrame?
   private var counter: UInt32 = 0
 
-  public init(width: Int = 1280, height: Int = 720) {
+  private let noise: Bool
+
+  /// `noise` adds a moving block of random pixels, which no encoder can compress: the stream runs at its bitrate cap,
+  /// to load a link like real video does.
+  public init(width: Int = 1280, height: Int = 720, noise: Bool = false) {
     self.width = width
     self.height = height
+    self.noise = noise
   }
 
   public var lastFrame: VideoFrame? { lock.withLock { latest } }
@@ -107,6 +112,14 @@ public final class SyntheticSource: CaptureSource, @unchecked Sendable {
       let on = counter & (1 << UInt32(bit)) != 0
       context.setFillColor(on ? CGColor(gray: 1, alpha: 1) : CGColor(gray: 0, alpha: 1))
       context.fill(CGRect(x: bit * cell, y: 0, width: cell, height: cell))
+    }
+    if noise, let base = CVPixelBufferGetBaseAddress(buffer) {
+      let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+      let w = min(width / 4, 640)
+      let h = min(height / 4, 320)
+      let left = Int(Double(width - w) * (0.5 + 0.5 * sin(t * 0.7)))
+      let top = Int(Double(height - h) * (0.5 + 0.5 * cos(t * 0.5)))
+      for row in top..<top + h { arc4random_buf(base + row * rowBytes + left * 4, w * 4) }
     }
     return VideoFrame(image: buffer, width: width, height: height, time: Clock.now())
   }
