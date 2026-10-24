@@ -72,6 +72,7 @@ public final class RemoteViewer: @unchecked Sendable {
   }
 
   public func close() {
+    remoteLog("viewer", "closing")
     connection.sendMessage(ControlMessage.bye(reason: "").encoded())
     connection.close()
   }
@@ -168,6 +169,9 @@ public final class RemoteViewer: @unchecked Sendable {
       state = new
       return true
     }
-    if changed { onStateChange?(new) }
+    if changed {
+      remoteLog("viewer", "\(new)")
+      onStateChange?(new)
+    }
   }
 }

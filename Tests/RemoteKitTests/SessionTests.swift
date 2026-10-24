@@ -143,7 +143,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let port = try #require(listener.port)
 
     let connection = QUICTransport.connect(
-      to: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!), identity: viewerIdentity)
+      to: .hostPort(host: NWEndpoint.Host(ProcessInfo.processInfo.environment["REMOTE_TEST_HOST"] ?? "127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!), identity: viewerIdentity)
     let viewer = RemoteViewer(deviceName: "Test iPad", connection: connection, trust: MemoryTrustStore())
     let probe = ViewerProbe()
     probe.attach(viewer)
@@ -160,3 +160,25 @@ final class PairingRequests: @unchecked Sendable {
   func add(_ r: RemoteHost.PairingRequest) { lock.withLock { all.append(r) } }
   var first: RemoteHost.PairingRequest? { lock.withLock { all.first } }
 }
+
+/// A host for a real device to connect to, for diagnosing networks: `REMOTE_TEST_SERVE=<seconds>` shares the test
+/// pattern on UDP 47991 and approves any viewer.
+@Suite struct ServeForDevice {
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["REMOTE_TEST_SERVE"] != nil))
+  func serve() async throws {
+    let label = "dev.v57.remote.test.serve"
+    defer { DeviceIdentity.delete(label: label) }
+    let identity = try DeviceIdentity.loadOrCreate(label: label, name: "Test host")
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test host", fingerprint: identity.fingerprint, fps: 30),
+      trust: MemoryTrustStore(), injector: RecordingInjector(), makeSource: { SyntheticSource() })
+    host.onPairingRequest = { $0.approve() }
+    host.onStateChange = { print("SERVE state:", $0) }
+    let listener = QUICListener(identity: identity, serviceName: nil, port: 47_991)
+    try listener.start { host.accept($0) }
+    let seconds = Double(ProcessInfo.processInfo.environment["REMOTE_TEST_SERVE"] ?? "") ?? 30
+    try await Task.sleep(for: .seconds(seconds))
+    listener.stop()
+  }
+}
+

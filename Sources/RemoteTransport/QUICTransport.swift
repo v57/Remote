@@ -1,6 +1,7 @@
 #if canImport(Network)
 import Foundation
 import Network
+import OSLog
 import RemoteCore
 import Security
 
@@ -12,11 +13,8 @@ import Security
 // false), and the datagram flow is extracted from it with datagram options; it reaches the server as one more
 // "connection", so each flow starts with a magic marker that tells the server which is which.
 
-/// Set `REMOTE_DEBUG=1` to log the transport's state changes.
-let debugTransport = ProcessInfo.processInfo.environment["REMOTE_DEBUG"] == "1"
-func transportLog(_ message: @autoclosure () -> String) {
-  if debugTransport { print("[remote.quic] \(message())") }
-}
+let debugTransport = remoteDebug
+func transportLog(_ message: @autoclosure () -> String) { remoteLog("quic", message()) }
 
 public enum QUICTransport {
   public static let alpn = "v57remote"
@@ -108,7 +106,7 @@ final class QUICConnection: Connection, @unchecked Sendable {
 
   private func openFlows() {
     guard let group, stream == nil else { return }
-    let streamOptions = NWProtocolQUIC.Options()
+    let streamOptions = Self.flowOptions(group)
     streamOptions.direction = .bidirectional
     guard let stream = NWConnection(from: group, using: streamOptions) else {
       return finish("couldn't open the control stream")
@@ -121,6 +119,7 @@ final class QUICConnection: Connection, @unchecked Sendable {
       case .ready:
         self.receiveStream()
         self.becomeReady()
+        self.openDatagrams()
       case .failed(let error): self.finish("control stream failed: \(error)")
       case .cancelled: self.finish(nil)
       default: break
@@ -128,8 +127,11 @@ final class QUICConnection: Connection, @unchecked Sendable {
     }
     stream.start(queue: queue)
     stream.send(content: QUICTransport.streamMagic, completion: .idempotent)
+  }
 
-    let datagramOptions = NWProtocolQUIC.Options()
+  private func openDatagrams() {
+    guard let group, datagrams == nil else { return }
+    let datagramOptions = Self.flowOptions(group)
     datagramOptions.isDatagram = true
     datagramOptions.maxDatagramFrameSize = QUICTransport.maxDatagramFrameSize
     if let flow = group.extract(connectionTo: nil, using: datagramOptions) {
@@ -140,6 +142,13 @@ final class QUICConnection: Connection, @unchecked Sendable {
       flow.start(queue: queue)
       flow.send(content: QUICTransport.datagramMagic, completion: .idempotent)
     }
+  }
+
+  /// Options for a new flow in the group: a copy of the group's own QUIC options. On an iPhone or iPad, a flow with
+  /// fresh options can't be cloned from the connection ("could not find protocol to join in existing protocol
+  /// stack", network down), though the Mac and the simulator accept them.
+  private static func flowOptions(_ group: NWConnectionGroup) -> NWProtocolQUIC.Options {
+    group.parameters.defaultProtocolStack.transportProtocol as? NWProtocolQUIC.Options ?? NWProtocolQUIC.Options()
   }
 
   private func startServer() {
@@ -269,6 +278,15 @@ final class QUICConnection: Connection, @unchecked Sendable {
 
   private func finish(_ reason: String?) {
     guard !closed else { return }
+    transportLog("\(isServer ? "server" : "client") closed: \(reason ?? "by this side or cleanly")")
+    // Network.framework's own log of the last seconds: the only way to see why a flow failed on an iPhone or iPad.
+    if debugTransport, reason != nil, let store = try? OSLogStore(scope: .currentProcessIdentifier) {
+      let since = store.position(date: Date().addingTimeInterval(-10))
+      for case let entry as OSLogEntryLog in (try? store.getEntries(at: since)) ?? AnySequence([])
+      where entry.subsystem == "com.apple.network" {
+        print("[nw] \(entry.category) \(entry.composedMessage.prefix(300))")
+      }
+    }
     closed = true
     stream?.cancel()
     datagrams?.cancel()

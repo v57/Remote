@@ -194,6 +194,7 @@ public final class RemoteHost: @unchecked Sendable {
         do {
           try await source.start(settings) { [weak self] frame in self?.encode(frame, codec: codec, fps: settings.fps) }
         } catch {
+          remoteLog("host", "capture failed: \(error)")
           self.send(.bye(reason: "The host couldn't capture its screen: \(error.localizedDescription)"))
           self.close()
         }
@@ -250,6 +251,7 @@ public final class RemoteHost: @unchecked Sendable {
     }
 
     func close() {
+      remoteLog("host", "closing the session")
       connection.close()
     }
 
