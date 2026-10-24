@@ -1,8 +1,10 @@
 #!/bin/bash
-# End-to-end check of the Windows host on the Windows VM (SwiftUI/Windows/scripts/vm): syncs and builds there, opens
+# End-to-end check of the Windows host and viewer on the Windows VM (SwiftUI/Windows/scripts/vm): syncs and builds there, opens
 # RemoteTestTargetWindows on the VM's desktop, shares it with RemoteHostWindows, drives it with remote-cli from this
 # Mac and compares what the target logged. Exits non-zero on the first mismatch. (A paste right after a copy can
 # find the clipboard still held by Windows 11's clipboard history, hence the wait between them.)
+# Then the viewer: this Mac shares its test pattern (no user content) on port 47992, RemoteViewerWindows on the VM
+# shows it maximized, real input on the VM's desktop goes into it, and the Mac host's log must show that input.
 #   Scripts/windows-test.sh [--no-build]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -41,4 +43,31 @@ expected='Hello, Привет! ✓ Straße — 中文 😀\nabc\nHello, Прив
 grep -q '^click ' "$OUT/target.log" || fail "no click"
 grep -q '^rightclick ' "$OUT/target.log" || fail "no right click"
 grep -q '^wheel -' "$OUT/target.log" || fail "no wheel"
-echo "ok: typing (layout keys and Unicode), ⌘ as Ctrl (copy, paste), clicks and the wheel; frame in $OUT/target.png"
+echo "ok host: typing (layout keys and Unicode), ⌘ as Ctrl (copy, paste), clicks and the wheel; frame in $OUT/target.png"
+
+echo "viewer: sharing this Mac's test pattern on 47992"
+APP=build/Build/Products/Debug/Remote.app
+[ -d "$APP" ] || fail "build Remote.app first (xcodebuild … -derivedDataPath build build)"
+pkill -f "Remote -RemoteShare test -RemoteAutoApprove YES -RemotePort 47992" || true
+open -g -n --env REMOTE_DEBUG=1 --stdout "$OUT/mac-host.log" --stderr "$OUT/mac-host.log" "$APP" \
+  --args -RemoteShare test -RemoteAutoApprove YES -RemotePort 47992
+trap 'pkill -f "Remote -RemoteShare test -RemoteAutoApprove YES -RemotePort 47992" || true' EXIT
+sleep 3
+MAC_IP="$(ifconfig bridge100 | awk '/inet /{print $2; exit}')"
+"$VM" ssh "Stop-Process -Name RemoteViewerWindows -Force -ErrorAction SilentlyContinue
+  & C:\\dev\\SwiftUI\\Windows\\scripts\\run-interactive.ps1 -Command cmd.exe -Arguments '/c set REMOTE_DEBUG=1&& $EXE\\RemoteViewerWindows.exe $MAC_IP:47992 --maximized > C:\\dev\\remote-viewer.log 2>&1' -TimeoutSeconds 3600 -NoWait
+  Start-Sleep 6" >/dev/null
+# The middle of the screen is in the maximized viewer's picture.
+"$VM" steps "click:900,560; wait:300; scroll:900,560,2; text:ok✓; keys:^c" >/dev/null
+sleep 1
+"$VM" ssh "Get-Content C:\\dev\\remote-viewer.log" | tr -d '\r' > "$OUT/viewer.log"
+"$VM" ssh "Stop-Process -Name RemoteViewerWindows -Force -ErrorAction SilentlyContinue"
+grep -q "Remote: streaming" "$OUT/viewer.log" || fail "the viewer didn't stream"
+grep -Eq "\] [1-9][0-9]* fps" "$OUT/viewer.log" || fail "the viewer decoded no frames"
+grep -q "pointerButton(RemoteCore.MouseButton.left, down: true" "$OUT/mac-host.log" || fail "no click reached the Mac"
+grep -q "scroll(dx: 0.0, dy: -2.0" "$OUT/mac-host.log" || fail "no wheel reached the Mac"
+grep -q "key(usage: 18, down: true" "$OUT/mac-host.log" || fail "no o key reached the Mac"
+grep -q 'text("✓")' "$OUT/mac-host.log" || fail "no ✓ reached the Mac"
+grep -q "key(usage: 6, down: true, modifiers: RemoteCore.KeyModifiers(rawValue: 8))" "$OUT/mac-host.log" \
+  || fail "Ctrl+C didn't reach the Mac as ⌘C"
+echo "ok viewer: $(grep -Eo '[0-9]+ fps [0-9]+ kbps rtt [0-9.]+ ms' "$OUT/viewer.log" | tail -1), click, wheel, keys, text and ⌘C reached the Mac"
