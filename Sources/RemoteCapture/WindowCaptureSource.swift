@@ -51,7 +51,7 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
 
   public func start(_ settings: CaptureSettings, onFrame: @escaping @Sendable (VideoFrame) -> Void) async throws {
     self.onFrame = onFrame
-    self.settings = settings
+    lock.withLock { self.settings = settings }
     let filter: SCContentFilter
     switch placement {
     case .inPlace:
@@ -106,11 +106,14 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
     self.stream = stream
+    // Settings that came while starting (the viewer's zoom and frame rate arrive with its approval).
+    let latest = lock.withLock { self.settings }
+    if latest != settings { await update(latest) }
   }
 
   public func update(_ settings: CaptureSettings) async {
-    guard let stream else { return }
-    self.settings = settings
+    lock.withLock { self.settings = settings }
+    guard let stream else { return }  // applied once started
     do {
       try await stream.updateConfiguration(configuration(settings))
       lock.withLock { region = settings.region.isEmpty ? .full : settings.region }

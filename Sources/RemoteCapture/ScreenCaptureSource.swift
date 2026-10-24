@@ -21,6 +21,7 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private var contentSize: CGSize = .zero
   private var pointScale = 2.0
   private var region = NormalizedRect.full
+  private var pending: CaptureSettings?
 
   /// `displayID` nil captures the main display.
   public init(displayID: CGDirectDisplayID? = nil) {
@@ -53,10 +54,14 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
     self.stream = stream
+    // Settings that came while starting (the viewer's zoom and frame rate arrive with its approval).
+    let latest = lock.withLock { pending }
+    if let latest, latest != settings { await update(latest) }
   }
 
   public func update(_ settings: CaptureSettings) async {
-    guard let stream else { return }
+    lock.withLock { pending = settings }
+    guard let stream else { return }  // applied once started
     do {
       try await stream.updateConfiguration(configuration(settings))
       lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
