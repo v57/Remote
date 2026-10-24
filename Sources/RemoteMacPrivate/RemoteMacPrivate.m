@@ -112,6 +112,33 @@ BOOL RMPMakeKeyWindowWithoutActivating(pid_t pid, uint32_t windowID, uint32_t cu
   return ok;
 }
 
+typedef CGError (*SLPSSetFrontProcessWithOptionsFn)(const ProcessSerialNumber *, uint32_t, uint32_t);
+
+BOOL RMPActivateWithoutRaising(pid_t pid, uint32_t windowID) {
+  static SLPSSetFrontProcessWithOptionsFn setFront;
+  static SLPSPostEventRecordToFn postRecord;
+  static GetProcessForPIDFn processForPID;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    setFront = (SLPSSetFrontProcessWithOptionsFn)Resolve("_SLPSSetFrontProcessWithOptions");
+    postRecord = (SLPSPostEventRecordToFn)Resolve("SLPSPostEventRecordTo");
+    processForPID = (GetProcessForPIDFn)Resolve("GetProcessForPID");
+  });
+  if (!setFront || !postRecord || !processForPID) return NO;
+  ProcessSerialNumber psn = {0, 0};
+  if (processForPID(pid, &psn) != noErr) return NO;
+  const uint32_t kCPSUserGenerated = 0x200;
+  BOOL ok = setFront(&psn, windowID, kCPSUserGenerated) == kCGErrorSuccess;
+  uint8_t record[0xF8];
+  for (uint8_t kind = 0x01; kind <= 0x02; kind++) {
+    FillRecord(record, kind, windowID);
+    record[0x3A] = 0x10;
+    memset(record + 0x20, 0xFF, 0x10);
+    ok &= postRecord(&psn, record) == kCGErrorSuccess;
+  }
+  return ok;
+}
+
 uint32_t RMPWindowIDOfElement(AXUIElementRef element) {
   static AXUIElementGetWindowFn getWindow;
   static dispatch_once_t once;

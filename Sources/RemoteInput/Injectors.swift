@@ -18,6 +18,7 @@ public final class RecordingInjector: InputInjector, @unchecked Sendable {
 }
 
 #if os(macOS)
+import AppKit
 import ApplicationServices
 import CoreGraphics
 
@@ -325,6 +326,27 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
     return CGRect(dictionaryRepresentation: boundsDict)
   }
 
+  /// Brings the window in front of the app's others and every other app's (Accessibility's raise).
+  static func raise(_ window: UInt32, of pid: Int32) {
+    let app = AXUIElementCreateApplication(pid)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+      let windows = value as? [AXUIElement]
+    else { return }
+    for element in windows where RMPWindowIDOfElement(element) == window {
+      AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+      return
+    }
+  }
+
+  /// Whether the window is the topmost normal window on screen.
+  static func isFrontmost(_ window: UInt32, of pid: Int32) -> Bool {
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    let top = info.first { ($0[kCGWindowLayer as String] as? Int) == 0 }
+    return (top?[kCGWindowNumber as String] as? UInt32) == window
+  }
+
   static func focusedWindow(of pid: Int32) -> UInt32? {
     let app = AXUIElementCreateApplication(pid)
     var value: CFTypeRef?
@@ -335,19 +357,43 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
   }
 }
 
-/// Picks the path per capture: a shared window gets background input, a whole display the HID stream.
+/// Picks the path per capture: a whole display gets the HID stream; a shared window gets background input, or the
+/// HID stream once it's focused when `controlsLikeLocalMouse` is on.
+///
+/// Background input reaches the window without disturbing whoever uses the Mac, but an inactive app treats every
+/// click as a first click (web pages ignore it) and only the real pointer drives hover (posted moves don't, even
+/// with the app active: `WindowTests`). So the local-mouse mode activates the window's app, brings the window to the
+/// front, and then moves the Mac's pointer and clicks and types as someone at the Mac would.
 public final class MacInputInjector: InputInjector, @unchecked Sendable {
   public let display = DisplayInjector()
   public let window = WindowInjector()
+  public var controlsLikeLocalMouse = false
+  private let lock = NSLock()
+  private var lastFocus: (window: UInt32, at: UInt64)?
 
   public init() {}
 
   public func inject(_ event: InputEvent, into geometry: CaptureGeometry) {
-    if geometry.processID != nil {
-      window.inject(event, into: geometry)
-    } else {
-      display.inject(event, into: geometry)
+    guard let pid = geometry.processID else { return display.inject(event, into: geometry) }
+    guard controlsLikeLocalMouse, let windowID = geometry.windowID else { return window.inject(event, into: geometry) }
+    focus(windowID, of: pid)
+    display.inject(event, into: geometry)
+  }
+
+  /// Activates the app and raises the window when it isn't already in front (checked at most every half second).
+  private func focus(_ windowID: UInt32, of pid: Int32) {
+    let now = Clock.now()
+    let check = lock.withLock { () -> Bool in
+      if let last = lastFocus, last.window == windowID, now - last.at < 500_000 { return false }
+      lastFocus = (windowID, now)
+      return true
     }
+    guard check else { return }
+    let active = NSRunningApplication(processIdentifier: pid)?.isActive == true
+    guard !active || !WindowInjector.isFrontmost(windowID, of: pid) else { return }
+    _ = RMPActivateWithoutRaising(pid, windowID)
+    WindowInjector.raise(windowID, of: pid)
+    usleep(60_000)  // the window comes up before the event lands on it
   }
 }
 #endif

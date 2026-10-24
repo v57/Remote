@@ -64,6 +64,13 @@ void RMPPostMouseEventToPid(pid_t pid, CGEventRef event);
 /// (yabai and cua-driver's sequence). Blocks about a quarter of a second. Returns NO when the SPIs don't resolve.
 BOOL RMPMakeKeyWindowWithoutActivating(pid_t pid, uint32_t windowID, uint32_t currentKeyWindow);
 
+/// Makes `pid` the active app with `windowID` as its key window, without raising or reordering its windows
+/// (`SLPSSetFrontProcessWithOptions` with kCPSUserGenerated, then the make-key pair: yabai's focus without raise).
+/// An inactive app treats every click as a first click (web content ignores it) and runs no hover tracking, so a
+/// viewer clicking in a background Safari did nothing. Takes keyboard focus from the app the local user had in front.
+/// Returns NO when the SPIs don't resolve.
+BOOL RMPActivateWithoutRaising(pid_t pid, uint32_t windowID);
+
 /// The CGWindowID of an Accessibility window element (private `_AXUIElementGetWindow`); 0 when unknown.
 uint32_t RMPWindowIDOfElement(AXUIElementRef element);
 

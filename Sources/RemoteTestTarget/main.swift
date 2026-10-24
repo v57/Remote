@@ -2,8 +2,18 @@
 // event it receives to the file named by its first argument, one line each, and repaints a counter.
 // `<log> text <file> [points per second]` shows the file instead, in small monospaced type at 1280×800 points,
 // scrolling at that speed: text-heavy content, still or moving, to judge sharpness on a viewer.
+// `<log> web` shows a web page whose button logs "web hover" and "web click", like a page in Safari.
 #if os(macOS)
 import AppKit
+import WebKit
+
+/// Passes the page's messages to the log.
+final class WebLogger: NSObject, WKScriptMessageHandler {
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    record("web \(message.body)")
+  }
+}
+let webLogger = WebLogger()
 
 let logURL = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "/dev/null")
 FileManager.default.createFile(atPath: logURL.path, contents: nil)
@@ -60,6 +70,26 @@ if arguments.count > 3, arguments[2] == "text" {
       scroll.reflectScrolledClipView(clip)
     }
   }
+} else if arguments.count > 2, arguments[2] == "web" {
+  let configuration = WKWebViewConfiguration()
+  configuration.userContentController.add(webLogger, name: "log")
+  let web = WKWebView(frame: .zero, configuration: configuration)
+  web.loadHTMLString(
+    """
+    <html><body style="margin:0;background:#223;display:flex;align-items:center;justify-content:center;height:100vh">
+    <button id="b" style="width:60vw;height:60vh;font-size:40px;background:#888">Button</button>
+    <style>#b:hover{background:#4c8}</style>
+    <script>
+    const b = document.getElementById('b');
+    const log = m => window.webkit.messageHandlers.log.postMessage(m);
+    b.addEventListener('mouseenter', () => log('hover'));
+    b.addEventListener('click', () => log('click'));
+    log('loaded');
+    </script></body></html>
+    """, baseURL: nil)
+  window.contentView = web
+  window.orderFront(nil)
+  record("ready \(window.windowNumber)")
 } else {
   let view = TargetView()
   window.contentView = view

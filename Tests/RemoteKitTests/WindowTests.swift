@@ -17,7 +17,7 @@ struct WindowTests {
     let process = Process()
     let log = FileManager.default.temporaryDirectory.appendingPathComponent("remote-target-\(UUID().uuidString).log")
 
-    init() throws {
+    init(_ mode: [String] = []) throws {
       // The executable is built next to the test bundle; find it from the package root.
       let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -39,7 +39,7 @@ struct WindowTests {
         .write(to: app.appendingPathComponent("Contents/Info.plist"))
       bundle = app
       process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-      process.arguments = ["-g", "-n", "-W", app.path, "--args", log.path]
+      process.arguments = ["-g", "-n", "-W", app.path, "--args", log.path] + mode
       try process.run()
     }
 
@@ -66,6 +66,48 @@ struct WindowTests {
       try? FileManager.default.removeItem(at: log)
       if let bundle { try? FileManager.default.removeItem(at: bundle) }
     }
+  }
+
+  /// A web page in an inactive app ignores clicks (each is a first click that only focuses the window) and runs no
+  /// hover: background input does nothing there, as in Safari. Controlling like a local mouse (focus the window,
+  /// then the real pointer) makes both work. It takes the focus and the pointer, so the test gives them back.
+  @Test func webContentNeedsTheLocalMouse() async throws {
+    let front = NSWorkspace.shared.frontmostApplication
+    let saved = CGEvent(source: nil)?.location
+    defer {
+      if let saved { CGWarpMouseCursorPosition(saved) }
+      front?.activate()
+    }
+    let target = try Target(["web"])
+    let window = try #require(await target.window())
+    #expect(await waitUntil { target.lines.contains("web loaded") })
+    let geometry = CaptureGeometry(
+      x: window.frame.minX, y: window.frame.minY, width: window.frame.width, height: window.frame.height,
+      displayID: CGMainDisplayID(), processID: window.processID, windowID: window.id)
+
+    let background = MacInputInjector()
+    for event in [
+      InputEvent.pointerMove(x: 0.5, y: 0.5), .pointerButton(.left, down: true, x: 0.5, y: 0.5, clicks: 1),
+      .pointerButton(.left, down: false, x: 0.5, y: 0.5, clicks: 1),
+    ] { background.inject(event, into: geometry) }
+    try? await Task.sleep(for: .milliseconds(500))
+    #expect(!target.lines.contains("web click"))
+
+    let local = MacInputInjector()
+    local.controlsLikeLocalMouse = true
+    // Moving onto the button hovers it, before any click.
+    for step in 0...20 {
+      let t = Float(step) / 20
+      local.inject(.pointerMove(x: 0.02 + 0.48 * t, y: 0.05 + 0.45 * t), into: geometry)
+      try? await Task.sleep(for: .milliseconds(16))
+    }
+    #expect(await waitUntil(3) { target.lines.contains("web hover") })
+    local.inject(.pointerButton(.left, down: true, x: 0.5, y: 0.5, clicks: 1), into: geometry)
+    local.inject(.pointerButton(.left, down: false, x: 0.5, y: 0.5, clicks: 1), into: geometry)
+    #expect(await waitUntil(3) { target.lines.contains("web click") })
+    // Give the focus back before the next test looks at which app is in front.
+    front?.activate()
+    _ = await waitUntil(3) { NSWorkspace.shared.frontmostApplication?.processIdentifier == front?.processIdentifier }
   }
 
   @Test func backgroundInputReachesOnlyThatWindow() async throws {
