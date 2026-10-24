@@ -143,6 +143,10 @@ public final class RemoteHost: @unchecked Sendable {
     /// Long-term reference tokens by frame index since the latest keyframe: a keyframe clears the decoder's
     /// references, so acknowledgements of earlier frames must not reach the encoder.
     var ltrTokens: [UInt32: UInt32] = [:]
+    /// The last 90 frames' datagrams by block, for resends.
+    var sent: [UInt32: [(dataCount: Int, packets: [Data])]] = [:]
+    var sentOrder: [UInt32] = []
+    var resentPackets = 0
     var lastDecrease: UInt64 = 0
     lazy var pacer = DatagramPacer { [weak self] packet in self?.lock.withLock({ self?.connection })?.sendDatagram(packet) }
     /// Another session's link this one now only forwards from (the viewer moved there).
@@ -188,10 +192,27 @@ public final class RemoteHost: @unchecked Sendable {
         handle(message)
       case .datagram:
         break
-      case .closed:
-        teardown()
+      case .closed(let reason):
+        // A link that failed (the cable unplugged, Wi-Fi gone) isn't the viewer leaving: keep capturing for a while
+        // in case it comes back over another link.
+        guard reason != nil, isApproved else { return teardown() }
+        let orphan = lock.withLock { () -> Int in
+          orphaned += 1
+          return orphaned
+        }
+        remoteLog("host", "the viewer's link failed (\(reason!)); waiting for it to come back")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6) { [weak self] in
+          guard let self, self.lock.withLock({ self.orphaned == orphan && !self.resumed(since: orphan) }) else { return }
+          remoteLog("host", "the viewer didn't come back")
+          self.teardown()
+        }
       }
     }
+
+    /// Bumped when a link fails and when the viewer comes back, so a pending give-up knows it's stale.
+    var orphaned = 0
+    var resumedAt = 0
+    func resumed(since orphan: Int) -> Bool { resumedAt >= orphan }
 
     /// The viewer reached this host again over `newConnection` (a better link): stream there from now on.
     /// The session the new link's events arrive at, kept alive here: the connection holds it weakly.
@@ -203,6 +224,7 @@ public final class RemoteHost: @unchecked Sendable {
         connection = newConnection
         connectionID = link
         self.forwarder = forwarder
+        resumedAt = orphaned
         return old
       }
       remoteLog("host", "the viewer moved to another link")
@@ -215,6 +237,8 @@ public final class RemoteHost: @unchecked Sendable {
     func handle(_ message: ControlMessage) {
       switch message {
       case .hello(let viewerHello):
+        // A viewer that moved links says hello again in case this host had given up on it; this session hadn't.
+        if isApproved { return }
         guard viewerHello.role == .viewer, let peer = lock.withLock({ peer }) else { return close() }
         lock.withLock { hello = viewerHello }
         if host.trust.isTrusted(peer.fingerprint) {
@@ -238,6 +262,8 @@ public final class RemoteHost: @unchecked Sendable {
         if let token { encoder?.acknowledge(ltrToken: token) }
       case .lossReport(let report):
         adapt(to: report)
+      case .nack(let entries):
+        resend(entries)
       case .input(let event):
         guard lock.withLock({ approved }), let geometry = lock.withLock({ source })?.geometry else { return }
         host.injector.inject(event, into: geometry)
@@ -320,8 +346,36 @@ public final class RemoteHost: @unchecked Sendable {
       let (parity, fps, bitrate) = lock.withLock {
         (parity, Int(streamInfo?.fps ?? 60), encoder?.settings.bitrate ?? host.configuration.bitrate)
       }
-      let packets = MediaPacket.packetize(frame, maxDatagramSize: lock.withLock { connection }.maxDatagramSize, parity: parity)
-      pacer.enqueue(packets, interval: 1 / Double(max(fps, 1)), bitrate: bitrate)
+      let blocks = MediaPacket.packetizeBlocks(
+        frame, maxDatagramSize: lock.withLock { connection }.maxDatagramSize, parity: parity)
+      lock.withLock {
+        sent[frame.index] = blocks
+        sentOrder.append(frame.index)
+        if sentOrder.count > 90 { sent[sentOrder.removeFirst()] = nil }
+      }
+      pacer.enqueue(blocks.flatMap(\.packets), interval: 1 / Double(max(fps, 1)), bitrate: bitrate)
+    }
+
+    /// Resends what the viewer asks for, ahead of the queue.
+    func resend(_ entries: [NackEntry]) {
+      let packets = lock.withLock { () -> [Data] in
+        var out: [Data] = []
+        for entry in entries {
+          guard let blocks = sent[entry.frame] else { continue }
+          let chosen = entry.block == NackEntry.wholeFrame ? Array(blocks.indices) : [Int(entry.block)]
+          for b in chosen where b < blocks.count {
+            let block = blocks[b]
+            if entry.shards.isEmpty || entry.block == NackEntry.wholeFrame {
+              out += block.packets.prefix(block.dataCount)
+            } else {
+              out += entry.shards.compactMap { Int($0) < block.packets.count ? block.packets[Int($0)] : nil }
+            }
+          }
+        }
+        resentPackets += out.count
+        return out
+      }
+      if !packets.isEmpty { pacer.enqueueFirst(packets) }
     }
 
     /// A recovery point (`.recovery`: from an acknowledged long-term reference when the encoder has one) or a
@@ -381,8 +435,10 @@ public final class RemoteHost: @unchecked Sendable {
       remoteLog(
         "host",
         String(
-          format: "loss %.1f%% queue %d ms rtt %d ms, %d repaired %d lost → %.1f Mbps, parity %.0f%%", loss * 100, queue,
-          report.roundTripMs, report.repairedFrames, report.lostFrames, Double(bitrate) / 1_000_000, parity * 100))
+          format: "loss %.1f%% queue %d ms rtt %d ms, %d repaired %d lost, %d resent datagrams → %.1f Mbps, parity %.0f%%",
+          loss * 100, queue, report.roundTripMs, report.repairedFrames, report.lostFrames,
+          lock.withLock { () -> Int in defer { resentPackets = 0 }; return resentPackets }, Double(bitrate) / 1_000_000,
+          parity * 100))
     }
 
     func send(_ message: ControlMessage) {

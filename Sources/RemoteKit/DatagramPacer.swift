@@ -38,6 +38,15 @@ final class DatagramPacer: @unchecked Sendable {
     condition.unlock()
   }
 
+  /// Sends `packets` before anything queued (resends a viewer asked for: a frame waits on them).
+  func enqueueFirst(_ packets: [Data]) {
+    condition.lock()
+    queue.insert(contentsOf: packets, at: head)
+    queuedBytes += packets.reduce(0) { $0 + $1.count }
+    condition.signal()
+    condition.unlock()
+  }
+
   func stop() {
     condition.lock()
     running = false

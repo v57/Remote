@@ -178,6 +178,71 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     viewer.close()
   }
 
+  @Test func resendsRepairWhatParityCannot() async {
+    let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
+    let host = makeHost(trust: trust, injector: RecordingInjector())
+    let (hostSide, viewerSide) = LoopbackTransport.pair(datagramLoss: 0.3)
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    let stats = StatsProbe()
+    viewer.onStats = { stats.add($0) }
+    host.accept(hostSide)
+    viewer.start()
+    #expect(await waitUntil(15) { probe.frames.count >= 120 && stats.last != nil })
+    let last = stats.last
+    viewer.close()
+    // 30% of datagrams lost, beyond what parity covers: frames come together from resends.
+    #expect((last?.resentFrames ?? 0) > 0)
+    #expect((last?.lostFrames ?? 99) <= 3)
+  }
+
+  /// A host whose viewer reconnects on a fresh loopback link each time, counting capture sources.
+  func resumableSession() -> (RemoteHost, RemoteViewer, ViewerProbe, Counter, any Connection) {
+    let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
+    let sources = Counter()
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60),
+      trust: trust, injector: RecordingInjector(),
+      makeSource: {
+        sources.increment()
+        return SyntheticSource(width: 640, height: 360)
+      })
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    viewer.reconnect = {
+      let (h, v) = LoopbackTransport.pair()
+      host.accept(h)
+      return v
+    }
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    host.accept(hostSide)
+    viewer.start()
+    return (host, viewer, probe, sources, viewerSide)
+  }
+
+  @Test func viewerComesBackWhenItsLinkFails() async {
+    let (_, viewer, probe, sources, link) = resumableSession()
+    #expect(await waitUntil { probe.frames.count >= 10 })
+    LoopbackTransport.fail(link)
+    let before = probe.frames.count
+    #expect(await waitUntil { probe.frames.count >= before + 30 })
+    #expect(sources.value == 1)
+    #expect(!probe.lock.withLock { probe.states.contains { if case .closed = $0 { true } else { false } } })
+    viewer.close()
+  }
+
+  @Test func viewerComesBackWhenItsLinkGoesSilent() async {
+    let (_, viewer, probe, sources, link) = resumableSession()
+    #expect(await waitUntil { probe.frames.count >= 10 })
+    LoopbackTransport.cut(link)
+    let before = probe.frames.count
+    #expect(await waitUntil(8) { probe.frames.count >= before + 30 })
+    #expect(sources.value == 1)
+    viewer.close()
+  }
+
   @Test func deniedViewerIsClosed() async {
     let host = makeHost(trust: MemoryTrustStore(), injector: RecordingInjector())
     host.onPairingRequest = { $0.deny() }

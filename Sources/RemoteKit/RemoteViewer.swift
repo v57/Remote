@@ -18,8 +18,9 @@ public final class RemoteViewer: @unchecked Sendable {
     public var bitsPerSecond = 0
     public var roundTrip: Double?
     public var lostFrames = 0
-    /// Frames that lost datagrams and were rebuilt from parity.
+    /// Frames that lost datagrams and were rebuilt from parity, or completed by resent datagrams.
     public var repairedFrames = 0
+    public var resentFrames = 0
     /// The share of video datagrams lost over the last second, before repair.
     public var lossRate = 0.0
     public init() {}
@@ -34,6 +35,9 @@ public final class RemoteViewer: @unchecked Sendable {
   private var linkID = 0
   private var candidates: [Int: any Connection] = [:]
   private var lastCounts = (expected: 0, received: 0, repaired: 0, lost: 0)
+  private var lastHeard = Clock.now()
+  private var resuming = false
+  private var closing = false
   /// Arrival less capture time of this second's frames, and the lowest per second for the last ten (microseconds;
   /// the clocks differ by a constant).
   private var transitSamples: [Int64] = []
@@ -58,6 +62,9 @@ public final class RemoteViewer: @unchecked Sendable {
   public var onStateChange: (@Sendable (State) -> Void)?
   public var onFrame: (@Sendable (VideoFrame) -> Void)?
   public var onStats: (@Sendable (Stats) -> Void)?
+  /// A new link to the host the way the session first reached it, for when the current one fails (the cable
+  /// unplugged): the session moves there and carries on.
+  public var reconnect: (@Sendable () -> (any Connection)?)?
   /// The host's wired addresses arrived: the app may look for a cable to it and call `move(to:)`.
   public var onLinks: (@Sendable (HostLinks) -> Void)?
 
@@ -88,6 +95,7 @@ public final class RemoteViewer: @unchecked Sendable {
       if frame.ltrToken != nil { self.sendMessage(.ackLTR(frame.index)) }
     }
     assembler.onLoss = { [weak self] in self?.requestKeyframe() }
+    assembler.onNack = { [weak self] entries in self?.sendMessage(.nack(entries)) }
   }
 
   public func start() {
@@ -111,8 +119,12 @@ public final class RemoteViewer: @unchecked Sendable {
     lock.withLock { connection }.sendMessage(message.encoded())
   }
 
+  /// The link the session uses now.
+  public var currentLink: any Connection { lock.withLock { connection } }
+
   public func close() {
     remoteLog("viewer", "closing")
+    lock.withLock { closing = true }
     let (connection, others) = lock.withLock { () -> (any Connection, [any Connection]) in
       defer { candidates = [:] }
       return (self.connection, Array(candidates.values))
@@ -161,8 +173,14 @@ public final class RemoteViewer: @unchecked Sendable {
         return
       }
       remoteLog("viewer", "moved to another link")
+      lock.withLock {
+        resuming = false
+        lastHeard = Clock.now()
+      }
       // Quietly: no goodbye, the host keeps the session and streams on the new link.
       for other in won.others + [won.old] { other.close() }
+      // In case the host gave up on the old link and starts over (it ignores this otherwise).
+      sendHello()
       // The host closes the old link once it has moved; the first frames on the new one start from a keyframe.
       assembler.reset()
     case .closed:
@@ -174,15 +192,11 @@ public final class RemoteViewer: @unchecked Sendable {
 
   private func handle(_ event: ConnectionEvent, link: Int) {
     guard link == lock.withLock({ linkID }) else { return }  // the link the session left
+    if case .closed = event {} else { lock.withLock { lastHeard = Clock.now() } }
     switch event {
     case .ready(let identity):
       lock.withLock { host = identity }
-      let codecs: [VideoCodec] = [.hevc, .h264]
-      sendMessage(
-        .hello(
-          Hello(
-            role: .viewer, deviceName: deviceName, codecs: codecs, maxDimension: UInt16(maxDimension),
-            maxFPS: UInt8(maxFPS))))
+      sendHello()
       startPings()
     case .message(let data):
       guard let message = try? ControlMessage(decoding: data) else { return }
@@ -196,6 +210,8 @@ public final class RemoteViewer: @unchecked Sendable {
         receiveTime += spent
       }
     case .closed(let reason):
+      if reason != nil, resume(because: reason!) { return }
+      if lock.withLock({ resuming }) { return }
       pingTimer?.cancel()
       decoder.invalidate()
       set(.closed(reason: reason))
@@ -222,9 +238,41 @@ public final class RemoteViewer: @unchecked Sendable {
     case .bye(let reason):
       if !reason.isEmpty { set(.closed(reason: reason)) }
       lock.withLock { connection }.close()
-    case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport:
+    case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport, .nack:
       break
     }
+  }
+
+  private func sendHello() {
+    sendMessage(
+      .hello(
+        Hello(
+          role: .viewer, deviceName: deviceName, codecs: [.hevc, .h264], maxDimension: UInt16(maxDimension),
+          maxFPS: UInt8(maxFPS))))
+  }
+
+  /// The link failed or went quiet: reach the host again the way the session started, and give up after 10 s.
+  private func resume(because reason: String) -> Bool {
+    let start = lock.withLock { () -> Bool in
+      guard !closing, !resuming, host != nil, reconnect != nil else { return false }
+      switch state {
+      case .streaming, .waitingForStream: break
+      default: return false
+      }
+      resuming = true
+      return true
+    }
+    guard start, let link = reconnect?() else { return false }
+    remoteLog("viewer", "link lost (\(reason)); reconnecting")
+    move(to: [link])
+    DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in
+      guard let self, self.lock.withLock({ self.resuming }) else { return }
+      self.lock.withLock { self.resuming = false }
+      self.pingTimer?.cancel()
+      self.decoder.invalidate()
+      self.set(.closed(reason: "Lost the connection to the host."))
+    }
+    return true
   }
 
   private func decoded(_ frame: VideoFrame) {
@@ -247,6 +295,12 @@ public final class RemoteViewer: @unchecked Sendable {
     timer.schedule(deadline: .now() + 1, repeating: 1)
     timer.setEventHandler { [weak self] in
       guard let self else { return }
+      // Pongs come back every second: silence for 2.5 s means the link is gone even if it hasn't failed (an
+      // unplugged cable leaves it waiting).
+      if self.lock.withLock({ Clock.now() - self.lastHeard > 2_500_000 }) {
+        let old = self.currentLink
+        if self.resume(because: "no answer for 2.5 s") { old.close() }
+      }
       self.sendMessage(.ping(Clock.now()))
       let now = Clock.now()
       let counts = (
@@ -281,6 +335,7 @@ public final class RemoteViewer: @unchecked Sendable {
         self.receiveTime = 0
         self.stats.lostFrames = counts.lost
         self.stats.repairedFrames = counts.repaired
+        self.stats.resentFrames = self.assembler.resentFrames
         self.stats.lossRate = report.lossRate
         self.frames = 0
         self.bytes = 0
@@ -289,7 +344,7 @@ public final class RemoteViewer: @unchecked Sendable {
       }
       remoteLog(
         "viewer",
-        "\(snapshot.framesPerSecond) fps \(snapshot.bitsPerSecond / 1000) kbps rtt \(snapshot.roundTrip.map { String(format: "%.1f", $0) } ?? "-") ms loss \(String(format: "%.1f", snapshot.lossRate * 100))% repaired \(snapshot.repairedFrames) lost \(snapshot.lostFrames)")
+        "\(snapshot.framesPerSecond) fps \(snapshot.bitsPerSecond / 1000) kbps rtt \(snapshot.roundTrip.map { String(format: "%.1f", $0) } ?? "-") ms loss \(String(format: "%.1f", snapshot.lossRate * 100))% repaired \(snapshot.repairedFrames) resent \(snapshot.resentFrames) lost \(snapshot.lostFrames)")
       self.onStats?(snapshot)
     }
     pingTimer = timer
