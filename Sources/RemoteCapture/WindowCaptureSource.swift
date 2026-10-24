@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -10,8 +11,9 @@ import ScreenCaptureKit
 /// - `inPlace`: ScreenCaptureKit's single-window capture. The whole window even when it's covered or off-screen, but
 ///   not its menus or popovers, and nothing while it's minimized.
 /// - `virtualDisplay`: the window is un-minimized and moved onto a display only Remote sees, sized for the viewer, and
-///   that display is captured: menus, popovers and dialogs come along, and the user's own screens stay untouched. The
-///   window goes back where it was when sharing stops.
+///   the app's windows on that display are captured: menus, popovers and dialogs come along, while the menu bar,
+///   wallpaper and other apps don't, and the user's own screens stay untouched. The window goes back where it was
+///   when sharing stops.
 public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   public enum Placement: Sendable {
     case inPlace
@@ -68,13 +70,26 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       self.mover = mover
       wasMinimized = mover.isMinimized
       if wasMinimized {
+        // Un-minimizing activates the window's app; give focus straight back to whatever the user was using.
+        let front = NSWorkspace.shared.frontmostApplication
         mover.isMinimized = false
         try? await Task.sleep(for: .milliseconds(400))
+        if let front, front.processIdentifier != window.processID,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == window.processID
+        {
+          front.activate()
+        }
       }
       originalFrame = mover.frame
       mover.move(to: display.bounds)
       let scDisplay = try await Self.findDisplay(display.displayID)
-      filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+      // Only the app's windows on that display (its menus and popovers are its windows too): macOS draws a menu bar
+      // on every display, which would show the user's frontmost app, status icons and clock.
+      let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      guard let app = content.applications.first(where: { $0.processID == window.processID }) else {
+        throw WindowCaptureError.windowGone
+      }
+      filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
       setSize(config, width: display.pointSize.width * 2, height: display.pointSize.height * 2, max: settings.maxDimension)
       setGeometry(display.bounds, displayID: display.displayID)
     }

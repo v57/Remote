@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CoreImage
 import Foundation
 import Testing
 @testable import RemoteCapture
@@ -144,18 +145,43 @@ struct WindowTests {
   func movesWindowToVirtualDisplayAndBack() async throws {
     let target = try Target()
     let window = try #require(await target.window())
+    // Minimized first: sharing brings it back, and it's minimized again afterwards.
+    let mover = try #require(WindowMover(processID: window.processID, windowID: window.id))
+    mover.isMinimized = true
+    #expect(await waitUntil(3) { mover.isMinimized })
     let source = WindowCaptureSource(window: window, placement: .virtualDisplay)
     let frames = FrameCounter()
+    let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
     try await source.start(CaptureSettings(fps: 30, maxDimension: 2560)) { frames.add($0) }
+    // Un-minimizing activates the app for a moment; the user's app gets focus back.
+    #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore)
     #expect(await waitUntil(5) { frames.count >= 5 })
     let geometry = try #require(source.geometry)
     let moved = try #require(HostWindows.list().first { $0.id == window.id })
     #expect(abs(moved.frame.minX - geometry.x) < 2, "the window sits on the virtual display")
+    if let path = ProcessInfo.processInfo.environment["REMOTE_TEST_DUMP"], let frame = frames.last {
+      writePNG(frame.image as! CVPixelBuffer, to: URL(fileURLWithPath: path))
+    }
+    #expect(moved.isOnScreen)
+    // Input still reaches it there.
+    let injector = WindowInjector()
+    injector.inject(.pointerButton(.left, down: true, x: 0.5, y: 0.5, clicks: 1), into: geometry)
+    injector.inject(.pointerButton(.left, down: false, x: 0.5, y: 0.5, clicks: 1), into: geometry)
+    #expect(await waitUntil(3) { target.lines.contains { $0.hasPrefix("down") } })
     await source.stop()
+    #expect(await waitUntil(3) { mover.isMinimized }, "minimized again")
+    mover.isMinimized = false
     try await Task.sleep(for: .milliseconds(500))
     let back = try #require(HostWindows.list().first { $0.id == window.id })
-    #expect(abs(back.frame.minX - window.frame.minX) < 2, "and comes back")
+    #expect(abs(back.frame.minX - window.frame.minX) < 2, "and back where it was")
   }
+}
+
+/// Saves a captured frame for a look (`REMOTE_TEST_DUMP=<path.png>`).
+func writePNG(_ buffer: CVPixelBuffer, to url: URL) {
+  let image = CIImage(cvPixelBuffer: buffer)
+  let context = CIContext()
+  try? context.writePNGRepresentation(of: image, to: url, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
 }
 
 final class FrameCounter: @unchecked Sendable {
