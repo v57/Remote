@@ -83,6 +83,13 @@ public struct DeviceIdentity: @unchecked Sendable {
     ]
     let status = SecItemAdd(add as CFDictionary, nil)
     guard status == errSecSuccess || status == errSecDuplicateItem else { throw IdentityError.keychain(status) }
+    #if os(macOS)
+    // The login keychain labels a new certificate with its common name whatever the label says, so `load` never
+    // found it and every launch made a new identity; the label is set again afterwards.
+    SecItemUpdate(
+      [kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary,
+      [kSecAttrLabel as String: label] as CFDictionary)
+    #endif
     guard let identity = identity(for: cert) else { throw IdentityError.keychain(errSecItemNotFound) }
     return DeviceIdentity(identity: identity, certificate: cert, fingerprint: fingerprint(of: cert), label: label)
   }

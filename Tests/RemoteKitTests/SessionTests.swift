@@ -182,3 +182,13 @@ final class PairingRequests: @unchecked Sendable {
   }
 }
 
+@Suite struct IdentityTests {
+  @Test func loadsTheIdentityItCreated() throws {
+    let label = "dev.v57.remote.test.identity"
+    defer { DeviceIdentity.delete(label: label) }
+    let created = try DeviceIdentity.create(label: label, name: "Test identity")
+    #expect(try DeviceIdentity.loadOrCreate(label: label, name: "Test identity").fingerprint == created.fingerprint)
+    DeviceIdentity.delete(label: label)
+    #expect(try DeviceIdentity.load(label: label) == nil)
+  }
+}
