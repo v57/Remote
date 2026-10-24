@@ -32,9 +32,12 @@ public enum HostWindows {
       else { return nil }
       let app = entry[kCGWindowOwnerName as String] as? String ?? "?"
       guard !["Window Server", "Dock", "Control Center", "Notification Center"].contains(app) else { return nil }
-      return HostWindow(
-        id: id, processID: pid, appName: app, title: entry[kCGWindowName as String] as? String ?? "",
-        frame: bounds, isOnScreen: entry[kCGWindowIsOnscreen as String] as? Bool ?? false)
+      let title = entry[kCGWindowName as String] as? String ?? ""
+      let isOnScreen = entry[kCGWindowIsOnscreen as String] as? Bool ?? false
+      // Off screen without a title is an app's hidden helper window (Safari keeps a 500×500 one), not a window the
+      // user would share; minimized windows and windows on other Spaces keep their titles.
+      guard isOnScreen || !title.isEmpty else { return nil }
+      return HostWindow(id: id, processID: pid, appName: app, title: title, frame: bounds, isOnScreen: isOnScreen)
     }
   }
 
