@@ -4,19 +4,25 @@ import RemoteKit
 import RemoteTransport
 import SwiftUI
 
-/// The live session: the picture with input, and the state over it until frames arrive.
+/// The live session: the picture with input, the state over it until frames arrive, and the stream's controls:
+/// fit after zooming in, the stream's settings, and the host's windows.
 public struct SessionView: View {
   let session: ViewerSession
   let onClose: (() -> Void)?
+  let openWindow: ((WindowInfo) -> Void)?
   /// `-RemoteShowStats YES` (or the environment variable) opens with the stats shown, for debugging.
   @State private var showsStats =
     UserDefaults.standard.bool(forKey: "RemoteShowStats") || ProcessInfo.processInfo.environment["RemoteShowStats"] != nil
   @State private var showsKeyboard = false
+  @State private var showsSettings = false
+  @State private var showsWindows = false
 
-  /// `onClose` adds a close button (iPhone and iPad, where the session covers the screen).
-  public init(session: ViewerSession, onClose: (() -> Void)? = nil) {
+  /// `onClose` adds a close button (iPhone and iPad, where the session covers the screen); `openWindow` opens one of
+  /// the host's windows as its own stream (a tab, or a window on the Mac).
+  public init(session: ViewerSession, onClose: (() -> Void)? = nil, openWindow: ((WindowInfo) -> Void)? = nil) {
     self.session = session
     self.onClose = onClose
+    self.openWindow = openWindow
   }
 
   public var body: some View {
@@ -31,19 +37,119 @@ public struct SessionView: View {
         SessionStatus(state: session.state, hostName: session.host.name)
       }
     }
+    #if os(macOS)
+    .toolbar { ToolbarItemGroup { controls } }
+    #else
     .overlay(alignment: .topLeading) {
-      if let onClose {
-        HStack(spacing: 8) {
-          Button("Close", systemImage: "xmark", action: onClose).labelStyle(.iconOnly).buttonStyle(.kit)
-          Button("Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
-            .labelStyle(.iconOnly).buttonStyle(.kit)
-          Button("Stats", systemImage: "gauge.with.dots.needle.33percent") { showsStats.toggle() }
-            .labelStyle(.iconOnly).buttonStyle(.kit)
-        }
-        .padding(8)
+      HStack(spacing: 8) {
+        if let onClose { Button("Close", systemImage: "xmark", action: onClose).labelStyle(.iconOnly).buttonStyle(.kit) }
+        Button("Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
+          .labelStyle(.iconOnly).buttonStyle(.kit)
+        controls
       }
+      .padding(8)
     }
+    #endif
     .background(Color.black)
+    .kitSheet(isPresented: $showsSettings) { StreamSettingsSheet(session: session) { showsSettings = false } }
+    .kitSheet(isPresented: $showsWindows) {
+      WindowsSheet(session: session, openWindow: openWindow) { showsWindows = false }
+    }
+  }
+
+  @ViewBuilder private var controls: some View {
+    if session.isZoomed {
+      Button("Fit", systemImage: "arrow.down.right.and.arrow.up.left") { session.resetZoom() }
+        .labelStyle(.iconOnly).buttonStyle(.kit).help("Show all of it")
+    }
+    Button("Windows", systemImage: "macwindow.on.rectangle") { showsWindows = true }
+      .labelStyle(.iconOnly).buttonStyle(.kit).help("The host's windows")
+    Button("Stream", systemImage: "slider.horizontal.3") { showsSettings = true }
+      .labelStyle(.iconOnly).buttonStyle(.kit).help("Resolution, bitrate, frame rate and codec")
+    Button("Stats", systemImage: "gauge.with.dots.needle.33percent") { showsStats.toggle() }
+      .labelStyle(.iconOnly).buttonStyle(.kit)
+  }
+}
+
+/// The stream's settings, applied as they change: automatic lets the host adapt.
+struct StreamSettingsSheet: View {
+  @Bindable var session: ViewerSession
+  let done: () -> Void
+
+  var body: some View {
+    KitSheet(
+      title: "Stream", meta: "Automatic lets the host adapt to the network. Zooming in sends only what's on screen.",
+      systemImage: "slider.horizontal.3"
+    ) {
+      FormCard {
+        FormRow("Resolution", help: "The longest side", systemImage: "aspectratio", hue: .indigo) {
+          KitPicker(
+            selection: $session.settings.maxDimension,
+            options: [("Automatic", 0), ("1280", 1280), ("1920", 1920), ("2560", 2560), ("3840", 3840)])
+        }
+        FormRow("Bitrate", help: "The most it may use", systemImage: "speedometer", hue: .orange) {
+          KitPicker(
+            selection: $session.settings.maxBitrate,
+            options: [
+              ("Automatic", 0), ("5 Mbps", 5_000_000), ("10 Mbps", 10_000_000), ("20 Mbps", 20_000_000),
+              ("40 Mbps", 40_000_000), ("80 Mbps", 80_000_000),
+            ])
+        }
+        FormRow("Frame rate", systemImage: "film.stack", hue: .green) {
+          KitPicker(
+            selection: $session.settings.fps, options: [("Automatic", 0), ("30 fps", 30), ("60 fps", 60), ("120 fps", 120)])
+        }
+        FormRow("Codec", systemImage: "cpu", hue: .gray) {
+          KitPicker(
+            selection: $session.settings.codec,
+            options: [("Automatic", nil), ("HEVC", VideoCodec.hevc), ("H.264", VideoCodec.h264)])
+        }
+      }
+    } footer: {
+      Button("Automatic") { session.settings = .automatic }
+      Button("Done", action: done).buttonStyle(.kitPrimary).keyboardShortcut(.defaultAction)
+    }
+  }
+}
+
+/// The host's windows, when it lets viewers pick: show one in this stream, or open it as another stream.
+struct WindowsSheet: View {
+  let session: ViewerSession
+  let openWindow: ((WindowInfo) -> Void)?
+  let done: () -> Void
+
+  var body: some View {
+    KitSheet(title: "Windows", meta: "On \(session.host.name)", systemImage: "macwindow.on.rectangle") {
+      if session.windows.isEmpty {
+        FormCard(footer: "To pick windows here, choose Any window as the source on the host.") {
+          FormRow("This host shares one thing", systemImage: "display", hue: .gray) { EmptyView() }
+        }
+      } else {
+        FormCard {
+          ForEach(session.windows) { window in
+            FormRow(window.title.isEmpty ? window.app : window.title, help: window.app, systemImage: "macwindow", hue: .blue) {
+              HStack(spacing: 6) {
+                Button("Show") {
+                  session.selectWindow(window.id)
+                  done()
+                }
+                .buttonStyle(.kit)
+                if let openWindow {
+                  Button("Open", systemImage: "plus.rectangle.on.rectangle") {
+                    openWindow(window)
+                    done()
+                  }
+                  .buttonStyle(.kit)
+                }
+              }
+            }
+          }
+        }
+      }
+    } footer: {
+      Button("Done", action: done).buttonStyle(.kitPrimary).keyboardShortcut(.defaultAction)
+    }
+    .onAppear { session.requestWindows() }
   }
 }
 

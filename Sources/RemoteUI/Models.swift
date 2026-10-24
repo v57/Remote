@@ -33,12 +33,79 @@ public final class ViewerSession: Identifiable {
   public let host: DiscoveredHost
   public private(set) var state: RemoteViewer.State = .connecting
   public private(set) var stats = RemoteViewer.Stats()
+  /// The windows the host lets this viewer pick (empty: it shares one thing), once asked.
+  public private(set) var windows: [WindowInfo] = []
+  /// Resolution, bitrate cap, frame rate and codec for this stream (automatic by default).
+  public var settings = StreamSettings.automatic {
+    didSet { if settings != oldValue { viewer?.setSettings(settings) } }
+  }
+  /// Whether the stream is on screen: a hidden one (another tab in front) is paused on the host.
+  public var isShown = true {
+    didSet { if isShown != oldValue { sendViewport() } }
+  }
   let presenter = FramePresenter()
   private var viewer: RemoteViewer?
   private var linkFinder: WiredLinkFinder?
+  private let window: UInt32
+  private var viewportTask: Task<Void, Never>?
 
-  init(host: DiscoveredHost) {
+  /// `window` asks the host for that window (0: what it shares).
+  init(host: DiscoveredHost, window: UInt32 = 0) {
     self.host = host
+    self.window = window
+  }
+
+  /// The stream's name: the window's title, or the host's name.
+  public var title: String {
+    if case .streaming(let info) = state, !info.title.isEmpty { return info.title }
+    return host.name
+  }
+
+  public var isStreaming: Bool {
+    if case .streaming = state { true } else { false }
+  }
+
+  /// Zoomed in (the host sends only what's on screen).
+  public private(set) var isZoomed = false
+
+  public func resetZoom() { presenter.resetZoom() }
+
+  public func requestWindows() { viewer?.requestWindows() }
+
+  /// Shows another of the host's windows in this stream.
+  public func selectWindow(_ id: UInt32) {
+    presenter.resetZoom()
+    viewer?.selectWindow(id)
+  }
+
+  #if DEBUG
+  /// Debug runs without touching the screen: `RemoteZoom` = "x,y,width,height" starts zoomed in on that part,
+  /// `RemoteSettings` = "resolution,bitrate,fps,codec" (0 or "auto" for automatic) sets the stream (defaults or
+  /// environment variables).
+  private func applyDebugLaunch() {
+    func value(_ key: String) -> String? {
+      UserDefaults.standard.string(forKey: key) ?? ProcessInfo.processInfo.environment[key]
+    }
+    if let zoom = value("RemoteZoom")?.split(separator: ",").compactMap({ Double($0) }), zoom.count == 4 {
+      presenter.show(NormalizedRect(x: zoom[0], y: zoom[1], width: zoom[2], height: zoom[3]))
+    }
+    if let parts = value("RemoteSettings")?.split(separator: ",").map(String.init), parts.count == 4 {
+      settings = StreamSettings(
+        maxDimension: UInt16(parts[0]) ?? 0, maxBitrate: UInt32(parts[1]) ?? 0, fps: UInt8(parts[2]) ?? 0,
+        codec: parts[3] == "hevc" ? .hevc : parts[3] == "h264" ? .h264 : nil)
+    }
+  }
+  #endif
+
+  /// The part on screen goes to the host a moment after a zoom or pan settles; hidden sends nothing.
+  private func sendViewport() {
+    viewportTask?.cancel()
+    let rect = isShown ? presenter.visible : .none
+    viewportTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(rect.isEmpty || rect.isFull ? 0 : 150))
+      guard !Task.isCancelled else { return }
+      self?.viewer?.setViewport(rect)
+    }
   }
 
   func start() {
@@ -47,10 +114,24 @@ public final class ViewerSession: Identifiable {
       let connection = QUICTransport.connect(to: host.endpoint, identity: identity)
       let viewer = RemoteViewer(
         deviceName: Device.name, connection: connection, trust: DefaultsTrustStore(key: "knownHosts"),
-        maxDimension: Self.maxDimension)
+        maxDimension: Self.maxDimension, window: window)
       let presenter = presenter
       viewer.onFrame = { presenter.present($0) }
-      viewer.onStateChange = { [weak self] state in Task { @MainActor in self?.state = state } }
+      viewer.onStateChange = { [weak self] state in
+        Task { @MainActor in
+          self?.state = state
+          if case .streaming(let info) = state {
+            presenter.setSource(CGSize(width: Int(info.sourceWidth), height: Int(info.sourceHeight)))
+          }
+        }
+      }
+      viewer.onWindows = { [weak self] list in Task { @MainActor in self?.windows = list } }
+      presenter.onVisibleChange = { [weak self] rect in
+        Task { @MainActor in
+          self?.isZoomed = !rect.isFull
+          self?.sendViewport()
+        }
+      }
       viewer.onStats = { [weak self] stats in Task { @MainActor in self?.stats = stats } }
       // Connected over Wi-Fi with a cable to the host: move to the cable (no loss, a fraction of the latency).
       // `RemoteStayOnLink` (Debug) keeps it where it is, to measure Wi-Fi.
@@ -72,6 +153,9 @@ public final class ViewerSession: Identifiable {
         }
       }
       self.viewer = viewer
+      #if DEBUG
+      applyDebugLaunch()
+      #endif
       viewer.start()
     } catch {
       state = .closed(reason: "This device has no identity: \(error)")
@@ -120,6 +204,8 @@ public final class HostController {
   public enum Source: String, CaseIterable, Identifiable {
     case display = "Display"
     case window = "One window"
+    /// Viewers pick windows, each its own stream; a new one starts with the frontmost window.
+    case anyWindow = "Any window"
     case testPattern = "Test pattern"
     public var id: String { rawValue }
   }
@@ -175,7 +261,7 @@ public final class HostController {
       if !useTestPattern, !DisplayInjector.isTrusted(prompt: true) {
         error = "Allow Remote in Privacy & Security › Accessibility so viewers can control this Mac."
       }
-      let window = source == .window ? windows.first(where: { $0.id == windowID }) : nil
+      let window = source == .window || source == .anyWindow ? windows.first(where: { $0.id == windowID }) : nil
       if source == .window, window == nil {
         error = "Choose a window to share."
         return
@@ -197,8 +283,30 @@ public final class HostController {
           case .testPattern: stress ? SyntheticSource(width: 2560, height: 1600, noise: true) : SyntheticSource()
           case .display: ScreenCaptureSource()
           case .window: WindowCaptureSource(window: window!, placement: placement)
+          case .anyWindow:
+            // A new stream shows the chosen window (Debug: `-RemoteWindow`), or the frontmost, until the viewer picks
+            // another.
+            if let chosen = window ?? HostWindows.list().first(where: \.isOnScreen) {
+              WindowCaptureSource(window: chosen, placement: .inPlace)
+            } else {
+              SyntheticSource()
+            }
           }
         })
+      if source == .anyWindow {
+        // In place: a private display holds one window at a time (FB17797423), and each stream is one window.
+        host.windowSources = .init(
+          list: {
+            HostWindows.list().filter { !$0.title.isEmpty }.map {
+              WindowInfo(
+                id: $0.id, app: $0.appName, title: $0.title, width: UInt16(clamping: Int($0.frame.width)),
+                height: UInt16(clamping: Int($0.frame.height)))
+            }
+          },
+          make: { id in
+            HostWindows.list().first { $0.id == id }.map { WindowCaptureSource(window: $0, placement: .inPlace) }
+          })
+      }
       host.onPairingRequest = { [weak self] request in
         Task { @MainActor in
           guard let self else { return }
@@ -261,9 +369,9 @@ public final class SessionStore {
 
   public init() {}
 
-  /// Starts connecting to `host`.
-  public func open(_ host: DiscoveredHost) -> ViewerSession {
-    let session = ViewerSession(host: host)
+  /// Starts connecting to `host`; `window` asks for that window as its own stream.
+  public func open(_ host: DiscoveredHost, window: UInt32 = 0) -> ViewerSession {
+    let session = ViewerSession(host: host, window: window)
     sessions[session.id] = session
     session.start()
     return session

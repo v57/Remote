@@ -22,7 +22,16 @@ nonisolated final class FramePresenter: @unchecked Sendable {
   private let lock = NSLock()
   private var format: CMVideoFormatDescription?
   private var size: CGSize = .zero
+  /// The whole source's shape (from the stream's info), the part of it on screen (zoom), and the part the latest
+  /// frame shows (the host sends what's on screen, a moment after a zoom).
+  private var source: CGSize = .zero
+  private var shown = NormalizedRect.full
+  private var region = NormalizedRect.full
+  /// The picture's size or region changed: lay it out again.
   var onSizeChange: (@Sendable (CGSize) -> Void)?
+  /// The part on screen changed (a zoom or a pan): the session tells the host.
+  var onVisibleChange: (@Sendable (NormalizedRect) -> Void)?
+  static let maxZoom = 8.0
 
   init() {
     let asked = UserDefaults.standard.string(forKey: "RemoteRenderer")
@@ -40,7 +49,7 @@ nonisolated final class FramePresenter: @unchecked Sendable {
       renderer = metal.mode == .metalFX ? .metalFX : .bilinear
     } else {
       let display = AVSampleBufferDisplayLayer()
-      display.videoGravity = .resizeAspect
+      display.videoGravity = .resize
       layer = display
       self.display = display
       renderer = .layer
@@ -50,21 +59,84 @@ nonisolated final class FramePresenter: @unchecked Sendable {
 
   var videoSize: CGSize { lock.withLock { size } }
 
+  /// The part of the source on screen.
+  var visible: NormalizedRect { lock.withLock { shown } }
+  var isZoomed: Bool { !visible.isFull }
+
+  /// Where things sit in a view of `bounds`.
+  func mapping(in bounds: CGRect) -> VideoMapping {
+    lock.withLock {
+      VideoMapping(bounds: bounds, sourceSize: source.width > 0 ? source : size, visible: shown, region: region)
+    }
+  }
+
+  /// The whole source's size, from the stream's info (main thread).
+  func setSource(_ newSize: CGSize) {
+    let changed = lock.withLock { () -> Bool in
+      defer { source = newSize }
+      return source != newSize
+    }
+    if changed { onSizeChange?(newSize) }
+  }
+
+  /// Zooms by `factor` keeping the source point under `point` (view coordinates) where it is.
+  func zoom(by factor: Double, at point: CGPoint, in bounds: CGRect) {
+    let map = mapping(in: bounds)
+    let anchor = map.sourcePoint(point)
+    let old = map.visible
+    let side = min(max(old.width / factor, 1 / Self.maxZoom), 1)
+    let ratio = side / old.width
+    setVisible(
+      NormalizedRect(
+        x: anchor.x - (anchor.x - old.x) * ratio, y: anchor.y - (anchor.y - old.y) * ratio, width: side, height: side))
+  }
+
+  /// Moves the zoomed-in view by `delta` (view points; the picture follows the fingers).
+  func pan(by delta: CGSize, in bounds: CGRect) {
+    let map = mapping(in: bounds)
+    let base = map.baseRect
+    guard base.width > 0, base.height > 0 else { return }
+    let v = map.visible
+    setVisible(
+      NormalizedRect(
+        x: v.x - delta.width / base.width * v.width, y: v.y - delta.height / base.height * v.height, width: v.width,
+        height: v.height))
+  }
+
+  func resetZoom() { setVisible(.full) }
+
+  /// Shows just `rect` of the source.
+  func show(_ rect: NormalizedRect) { setVisible(rect) }
+
+  private func setVisible(_ rect: NormalizedRect) {
+    let clamped = rect.width >= 0.999 ? NormalizedRect.full : rect.clamped(minimum: 1 / Self.maxZoom)
+    let changed = lock.withLock { () -> Bool in
+      defer { shown = clamped }
+      return shown != clamped
+    }
+    guard changed else { return }
+    onVisibleChange?(clamped)
+    onSizeChange?(videoSize)
+  }
+
   /// Whether frames go through MetalFX right now (the picture is smaller than the view).
   var upscales: Bool { metal?.upscales ?? false }
 
-  /// Places the layer in its view (main thread): the display layer fills it and fits the video itself; the Metal
-  /// layer covers just the video's rectangle, at the screen's pixel density.
+  /// Places the layer in its view (main thread): over the part of the screen the latest frame's region covers (all
+  /// of the video's rectangle unless zoomed in), at the screen's pixel density. The view clips what's off screen.
   func layout(in bounds: CGRect, scale: CGFloat) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
+    let map = mapping(in: bounds)
+    let rect = map.rect(for: map.region)
+    layer.frame = rect
     if let metal {
-      let rect = VideoMapping(bounds: bounds, videoSize: videoSize).videoRect
-      layer.frame = rect
       layer.contentsScale = scale
-      metal.setOutputSize(CGSize(width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded()))
-    } else {
-      layer.frame = bounds
+      // A stale whole frame while zoomed in would be many screens big; past twice the view, upscaling adds nothing.
+      let cap = max(bounds.width, bounds.height) * scale * 2
+      let factor = min(1, cap / max(rect.width * scale, rect.height * scale, 1))
+      metal.setOutputSize(
+        CGSize(width: (rect.width * scale * factor).rounded(), height: (rect.height * scale * factor).rounded()))
     }
     CATransaction.commit()
   }
@@ -74,8 +146,11 @@ nonisolated final class FramePresenter: @unchecked Sendable {
     let buffer = frame.image as! CVPixelBuffer
     let changed = lock.withLock { () -> Bool in
       let newSize = CGSize(width: frame.width, height: frame.height)
-      defer { size = newSize }
-      return newSize != size
+      defer {
+        size = newSize
+        region = frame.region
+      }
+      return newSize != size || frame.region != region
     }
     if let metal {
       metal.present(buffer)
@@ -118,24 +193,53 @@ nonisolated final class FramePresenter: @unchecked Sendable {
   }
 }
 
-/// Where the video sits inside a view (aspect fit), to turn touches and clicks into normalized coordinates.
+/// Where the source sits inside a view: the visible part of it (all of it unless zoomed in) fills the aspect-fit
+/// rectangle; a frame showing `region` goes where that region is. Touches and clicks map back to 0...1 of the whole
+/// source, whatever the zoom.
 nonisolated struct VideoMapping {
   var bounds: CGRect
-  var videoSize: CGSize
+  var sourceSize: CGSize
+  var visible: NormalizedRect = .full
+  var region: NormalizedRect = .full
 
-  var videoRect: CGRect {
-    guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
-    let scale = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
-    let size = CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
+  init(bounds: CGRect, sourceSize: CGSize, visible: NormalizedRect = .full, region: NormalizedRect = .full) {
+    self.bounds = bounds
+    self.sourceSize = sourceSize
+    self.visible = visible.isEmpty ? .full : visible
+    self.region = region.isEmpty ? .full : region
+  }
+
+  /// The aspect-fit rectangle the visible part fills.
+  var baseRect: CGRect {
+    guard sourceSize.width > 0, sourceSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+    let scale = min(bounds.width / sourceSize.width, bounds.height / sourceSize.height)
+    let size = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
     return CGRect(
       x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
   }
 
-  /// A point in view coordinates (top-left origin) as 0...1 of the video.
+  /// The whole source on screen (larger than the view when zoomed in).
+  var videoRect: CGRect { rect(for: .full) }
+
+  /// Where a part of the source appears on screen.
+  func rect(for part: NormalizedRect) -> CGRect {
+    let base = baseRect
+    return CGRect(
+      x: base.minX + (part.x - visible.x) / visible.width * base.width,
+      y: base.minY + (part.y - visible.y) / visible.height * base.height,
+      width: part.width / visible.width * base.width, height: part.height / visible.height * base.height)
+  }
+
+  /// A point in view coordinates (top-left origin) as 0...1 of the whole source.
+  func sourcePoint(_ point: CGPoint) -> CGPoint {
+    let base = baseRect
+    return CGPoint(
+      x: visible.x + (point.x - base.minX) / max(base.width, 1) * visible.width,
+      y: visible.y + (point.y - base.minY) / max(base.height, 1) * visible.height)
+  }
+
   func normalize(_ point: CGPoint) -> (Float, Float) {
-    let r = videoRect
-    let x = (point.x - r.minX) / max(r.width, 1)
-    let y = (point.y - r.minY) / max(r.height, 1)
-    return (Float(min(max(x, 0), 1)), Float(min(max(y, 0), 1)))
+    let p = sourcePoint(point)
+    return (Float(min(max(p.x, 0), 1)), Float(min(max(p.y, 0), 1)))
   }
 }

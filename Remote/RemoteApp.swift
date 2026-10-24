@@ -16,9 +16,8 @@ struct RemoteApp: App {
 
     WindowGroup("Session", id: "session", for: UUID.self) { $id in
       if let id, let session = sessions.session(id) {
-        SessionView(session: session)
+        SessionWindow(session: session, sessions: sessions)
           .componentKit()
-          .navigationTitle(session.host.name)
           .frame(minWidth: 480, minHeight: 300)
           .onDisappear { sessions.close(id) }
       }
@@ -48,5 +47,20 @@ struct HomeView: View {
   private func connect(_ target: DiscoveredHost) {
     let session = sessions.open(target)
     openWindow(id: "session", value: session.id)
+  }
+}
+
+/// One stream in its own window; another of the host's windows opens as another stream in a new window.
+struct SessionWindow: View {
+  let session: ViewerSession
+  let sessions: SessionStore
+  @Environment(\.openWindow) private var openWindow
+
+  var body: some View {
+    SessionView(session: session, openWindow: { window in
+      let stream = sessions.open(session.host, window: window.id)
+      openWindow(id: "session", value: stream.id)
+    })
+    .navigationTitle(session.title)
   }
 }

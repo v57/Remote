@@ -2,7 +2,8 @@ import Foundation
 import RemoteUI
 
 /// Debug builds take launch arguments for runs without clicking:
-/// `-RemoteShare display|test|stress|window` starts sharing (the test pattern needs no permission; `stress` is the
+/// `-RemoteShare display|test|stress|window|windows` starts sharing (`windows`: viewers pick windows, each its own
+/// stream) (the test pattern needs no permission; `stress` is the
 /// pattern at 2560×1600 with moving noise, which keeps the stream at its bitrate cap); with `window`,
 /// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|hidden` where it goes,
 /// `-RemoteAutoApprove YES` approves every viewer, `-RemoteConnect host:port` opens a session,
@@ -22,9 +23,15 @@ enum DebugLaunch {
     if bitrate > 0 { host.bitrate = bitrate }
     if defaults.object(forKey: "RemoteScaling") != nil { host.scalesResolution = defaults.bool(forKey: "RemoteScaling") }
     if let share = defaults.string(forKey: "RemoteShare") {
-      host.source = share == "test" || share == "stress" ? .testPattern : share == "window" ? .window : .display
+      host.source =
+        switch share {
+        case "test", "stress": .testPattern
+        case "window": .window
+        case "windows": .anyWindow
+        default: .display
+        }
       host.stressPattern = share == "stress"
-      if host.source == .window {
+      if host.source == .window || host.source == .anyWindow {
         host.reloadWindows()
         let app = defaults.string(forKey: "RemoteWindow") ?? ""
         host.windowID = host.windows.first { $0.appName == app }?.id

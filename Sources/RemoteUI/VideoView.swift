@@ -37,6 +37,7 @@ final class VideoInputView: NSView {
     super.init(frame: .zero)
     wantsLayer = true
     layer?.backgroundColor = NSColor.black.cgColor
+    layer?.masksToBounds = true
     layer?.addSublayer(presenter.layer)
     // A new stream size moves the Metal layer to the video's new rectangle.
     presenter.onSizeChange = { [weak self] _ in
@@ -78,10 +79,18 @@ final class VideoInputView: NSView {
 
   // The host draws its cursor into the picture, so the local one hides over it.
   override func resetCursorRects() {
-    addCursorRect(mapping.videoRect, cursor: Self.invisibleCursor)
+    addCursorRect(mapping.videoRect.intersection(bounds), cursor: Self.invisibleCursor)
   }
 
-  private var mapping: VideoMapping { VideoMapping(bounds: bounds, videoSize: presenter.videoSize) }
+  private var mapping: VideoMapping { presenter.mapping(in: bounds) }
+
+  /// A trackpad pinch zooms the picture around the pointer (the host sends just what's on screen); Option-scroll
+  /// moves around while zoomed in.
+  override func magnify(with event: NSEvent) {
+    presenter.zoom(by: 1 + event.magnification, at: convert(event.locationInWindow, from: nil), in: bounds)
+    needsLayout = true
+    window?.invalidateCursorRects(for: self)
+  }
 
   private func position(_ event: NSEvent) -> (Float, Float) {
     mapping.normalize(convert(event.locationInWindow, from: nil))
@@ -113,6 +122,11 @@ final class VideoInputView: NSView {
   }
 
   override func scrollWheel(with event: NSEvent) {
+    if event.modifierFlags.contains(.option), presenter.isZoomed {
+      presenter.pan(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY), in: bounds)
+      needsLayout = true
+      return
+    }
     send(
       .scroll(
         dx: Float(event.scrollingDeltaX), dy: Float(event.scrollingDeltaY),
@@ -186,6 +200,7 @@ final class VideoInputView: UIView {
     self.presenter = presenter
     super.init(frame: .zero)
     backgroundColor = .black
+    clipsToBounds = true
     layer.addSublayer(presenter.layer)
     presenter.onSizeChange = { [weak self] _ in DispatchQueue.main.async { self?.setNeedsLayout() } }
     isMultipleTouchEnabled = true
@@ -203,8 +218,13 @@ final class VideoInputView: UIView {
     scroll.minimumNumberOfTouches = 2
     scroll.allowedScrollTypesMask = .all
     let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
-    for g in [tap, secondaryClick, twoFingerTap, drag, scroll, hover] as [UIGestureRecognizer] { addGestureRecognizer(g) }
+    let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+    for g in [tap, secondaryClick, twoFingerTap, drag, scroll, hover, pinch] as [UIGestureRecognizer] {
+      addGestureRecognizer(g)
+    }
     tap.require(toFail: twoFingerTap)
+    pinch.delegate = self
+    scroll.delegate = self
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -214,7 +234,30 @@ final class VideoInputView: UIView {
     presenter.layout(in: bounds, scale: window?.screen.nativeScale ?? traitCollection.displayScale)
   }
 
-  private var mapping: VideoMapping { VideoMapping(bounds: bounds, videoSize: presenter.videoSize) }
+  private var mapping: VideoMapping { presenter.mapping(in: bounds) }
+
+  /// A pinch zooms the picture (the host then sends just what's on screen, at full detail) and moving the fingers
+  /// while pinching moves around; two-finger scrolling still scrolls the host when no pinch is going on.
+  private var pinching = false
+  private var lastPinch: (scale: CGFloat, center: CGPoint)?
+
+  @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+    let center = g.location(in: self)
+    switch g.state {
+    case .began:
+      pinching = true
+      lastPinch = (g.scale, center)
+    case .changed:
+      guard let last = lastPinch, g.numberOfTouches >= 2 else { return }
+      presenter.pan(by: CGSize(width: center.x - last.center.x, height: center.y - last.center.y), in: bounds)
+      presenter.zoom(by: g.scale / last.scale, at: center, in: bounds)
+      lastPinch = (g.scale, center)
+      setNeedsLayout()
+    default:
+      pinching = false
+      lastPinch = nil
+    }
+  }
 
   private func position(_ g: UIGestureRecognizer) -> (Float, Float) { mapping.normalize(g.location(in: self)) }
 
@@ -252,7 +295,7 @@ final class VideoInputView: UIView {
     let dx = t.x - lastScroll.x
     let dy = t.y - lastScroll.y
     lastScroll = t
-    if g.state == .changed { send(.scroll(dx: Float(dx), dy: Float(dy), continuous: true)) }
+    if g.state == .changed, !pinching { send(.scroll(dx: Float(dx), dy: Float(dy), continuous: true)) }
   }
 
   @objc private func hovered(_ g: UIHoverGestureRecognizer) {
@@ -310,6 +353,14 @@ final class VideoInputView: UIView {
     return m
   }
 
+}
+
+extension VideoInputView: UIGestureRecognizerDelegate {
+  /// The pinch and the two-finger scroll both watch two fingers; the scroll stays quiet while a pinch is going on.
+  func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+    (g is UIPinchGestureRecognizer && other is UIPanGestureRecognizer)
+      || (g is UIPanGestureRecognizer && other is UIPinchGestureRecognizer)
+  }
 }
 
 /// Takes the on-screen keyboard's text while it's shown. Only this view adopts UIKeyInput, so the keyboard doesn't
