@@ -28,7 +28,6 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     get { ackLock.withLock { acknowledgedTokens } }
     set { ackLock.withLock { acknowledgedTokens = newValue } }
   }
-  private var hasAcknowledged: Bool { !acknowledged.isEmpty }
   private var lastTime: UInt64 = 0
 
   public init(settings: EncoderSettings, onEncoded: @escaping @Sendable (EncodedFrame) -> Void) throws {
@@ -118,29 +117,40 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
 
   public func encode(_ frame: VideoFrame, request: EncodeRequest) {
     lock.lock()
-    // A refresh only from a reference VideoToolbox still holds (one of the last few it marked): otherwise it emits an
-    // IDR on its own, and the frames already in its pipeline, encoded against references the IDR cleared, can't be
-    // decoded. After an IDR nobody asked for, start over the same way.
+    // A refresh only from a reference VideoToolbox likely still holds (one of the last six it marked; it marks one as
+    // often as every frame and an acknowledgement takes a round trip, so three was too few and every recovery became
+    // a keyframe): otherwise it emits an IDR on its own, and the frames already in its pipeline, encoded against
+    // references the IDR cleared, can't be decoded. After an IDR nobody asked for, start over the same way.
     var request = request
-    let (recent, unexpectedKeyframe) = ackLock.withLock { () -> (Set<UInt32>, Bool) in
+    let (recent, unexpectedKeyframe, acked) = ackLock.withLock { () -> (Set<UInt32>, Bool, Set<UInt32>) in
       defer { freshSessionNeeded = false }
-      return (Set(recentTokens.suffix(3)), freshSessionNeeded)
+      return (Set(recentTokens.suffix(6)), freshSessionNeeded, acknowledgedTokens)
     }
-    if unexpectedKeyframe || (request == .recovery && acknowledged.isDisjoint(with: recent)) { request = .keyframe }
-    // A keyframe clears the decoder's references, but VideoToolbox keeps treating long-term references acknowledged
-    // before it as usable, and the frames after it, and every refresh, failed to decode on the iPad. A fresh session
-    // starts without them.
-    let wantsKeyframe = request == .keyframe
-    if wantsKeyframe, usesLTR, index > 0, let session {
-      VTCompressionSessionInvalidate(session)
-      self.session = nil
-      try? makeSession()
+    if request != .normal || unexpectedKeyframe {
+      remoteLog(
+        "encoder",
+        "\(request)\(unexpectedKeyframe ? " after an unrequested IDR" : ""): \(acked.count) acknowledged, \(acked.intersection(recent).count) of them recent")
     }
+    if unexpectedKeyframe || (request == .recovery && acked.isDisjoint(with: recent)) { request = .keyframe }
+    // A new frame size (the host stepping its resolution with the bitrate) needs a new session, which starts with a
+    // keyframe: ask for it, so it isn't taken for one nobody asked for.
+    var rebuilt = false
     if frame.width != settings.width || frame.height != settings.height {
       if let session { VTCompressionSessionInvalidate(session) }
       session = nil
       settings.width = frame.width
       settings.height = frame.height
+      try? makeSession()
+      rebuilt = true
+      if index > 0 { request = .keyframe }
+    }
+    // A keyframe clears the decoder's references, but VideoToolbox keeps treating long-term references acknowledged
+    // before it as usable, and the frames after it, and every refresh, failed to decode on the iPad. A fresh session
+    // starts without them.
+    let wantsKeyframe = request == .keyframe
+    if wantsKeyframe, usesLTR, index > 0, !rebuilt, let session {
+      VTCompressionSessionInvalidate(session)
+      self.session = nil
       try? makeSession()
     }
     guard let session else { lock.unlock(); return }
@@ -148,9 +158,6 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     let frameIndex = index
     var options: [CFString: Any] = [:]
     var refresh = false
-    if request != .normal {
-      remoteLog("encoder", "\(request) for frame \(frameIndex): ltr \(usesLTR), acknowledged \(hasAcknowledged)")
-    }
     let forced = request == .keyframe || frameIndex == 1
     if forced {
       options[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
