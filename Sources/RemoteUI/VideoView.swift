@@ -9,6 +9,20 @@ struct RemoteVideoView {
   let send: (InputEvent) -> Void
   /// Shows the on-screen keyboard (iPhone and iPad).
   var showsKeyboard = false
+  /// What fingers on the screen do (iPhone and iPad; a real mouse or trackpad works the same in both).
+  var touchMode = TouchMode.touch
+  /// In touch mode, taps and drags use the right button.
+  var usesRightButton = false
+}
+
+/// How fingers on a touch screen control the host.
+public enum TouchMode: String, Sendable, CaseIterable {
+  /// The finger is the pointer: a tap clicks where it lands (left, or right when switched), a drag drags, two fingers
+  /// scroll.
+  case touch
+  /// The screen is a trackpad with its own cursor, as on a Mac: one finger moves the cursor, a tap clicks, a
+  /// two-finger tap right-clicks, two fingers scroll, tap-then-drag or three fingers drag.
+  case trackpad
 }
 
 #if os(macOS)
@@ -184,17 +198,36 @@ extension RemoteVideoView: UIViewRepresentable {
   func updateUIView(_ view: VideoInputView, context: Context) {
     view.send = send
     view.setKeyboard(visible: showsKeyboard)
+    view.mode = touchMode
+    view.usesRightButton = usesRightButton
   }
 }
 
-/// Touch mode (Ideas/Remote Input.md): a tap clicks where the finger is, a one-finger drag drags, a two-finger tap
-/// right-clicks and a two-finger pan scrolls. A trackpad or mouse moves the pointer, clicks with either button and
-/// scrolls; a hardware keyboard sends key positions; the on-screen keyboard sends text.
+/// Fingers follow the touch mode (Ideas/Remote Input.md); a pinch always zooms the picture. A real trackpad or
+/// mouse moves the host's pointer to where it points, clicks with either button and scrolls; a hardware keyboard
+/// sends key positions; the on-screen keyboard sends text.
 final class VideoInputView: UIView {
   let presenter: FramePresenter
   var send: (InputEvent) -> Void = { _ in }
   private var lastScroll: CGPoint = .zero
   private let keyboard = KeyboardProxy()
+
+  var mode = TouchMode.touch {
+    didSet {
+      guard mode != oldValue else { return }
+      if mode == .trackpad { cursor = centerOfView() }
+      placeCursor()
+    }
+  }
+  var usesRightButton = false
+
+  /// Trackpad mode's cursor, in 0...1 of the whole source, drawn here so it moves without waiting for the host.
+  private var cursor = CGPoint(x: 0.5, y: 0.5)
+  private let cursorLayer = VideoInputView.makeCursorLayer()
+  /// When the last one-finger tap ended (a drag starting soon after drags, as on a Mac trackpad), and whether a
+  /// trackpad drag is holding the button.
+  private var lastTap: Date = .distantPast
+  private var trackpadDragging = false
 
   init(presenter: FramePresenter) {
     self.presenter = presenter
@@ -202,29 +235,49 @@ final class VideoInputView: UIView {
     backgroundColor = .black
     clipsToBounds = true
     layer.addSublayer(presenter.layer)
+    layer.addSublayer(cursorLayer)
     presenter.onSizeChange = { [weak self] _ in DispatchQueue.main.async { self?.setNeedsLayout() } }
     isMultipleTouchEnabled = true
     keyboard.owner = self
     addSubview(keyboard)
 
-    let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-    let secondaryClick = UITapGestureRecognizer(target: self, action: #selector(rightClicked(_:)))
+    // Fingers on the screen.
+    let direct = [UITouch.TouchType.direct.rawValue as NSNumber]
+    let fingerTap = UITapGestureRecognizer(target: self, action: #selector(fingerTapped(_:)))
+    let fingerTwoTap = UITapGestureRecognizer(target: self, action: #selector(fingerTwoTapped(_:)))
+    fingerTwoTap.numberOfTouchesRequired = 2
+    let fingerPan = UIPanGestureRecognizer(target: self, action: #selector(fingerPanned(_:)))
+    fingerPan.maximumNumberOfTouches = 1
+    let fingerThreePan = UIPanGestureRecognizer(target: self, action: #selector(fingerThreePanned(_:)))
+    fingerThreePan.minimumNumberOfTouches = 3
+    fingerThreePan.maximumNumberOfTouches = 3
+    for g in [fingerTap, fingerTwoTap, fingerPan, fingerThreePan] as [UIGestureRecognizer] { g.allowedTouchTypes = direct }
+    fingerTap.require(toFail: fingerTwoTap)
+
+    // A real trackpad or mouse.
+    let indirect = [UITouch.TouchType.indirectPointer.rawValue as NSNumber]
+    let pointerClick = UITapGestureRecognizer(target: self, action: #selector(pointerClicked(_:)))
+    let secondaryClick = UITapGestureRecognizer(target: self, action: #selector(pointerRightClicked(_:)))
     secondaryClick.buttonMaskRequired = .secondary
-    let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(rightClicked(_:)))
-    twoFingerTap.numberOfTouchesRequired = 2
-    let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
-    drag.maximumNumberOfTouches = 1
+    let pointerDrag = UIPanGestureRecognizer(target: self, action: #selector(pointerDragged(_:)))
+    pointerDrag.maximumNumberOfTouches = 1
+    for g in [pointerClick, secondaryClick, pointerDrag] as [UIGestureRecognizer] { g.allowedTouchTypes = indirect }
+    let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+
+    // Either: two fingers (or a trackpad's two-finger swipe) scroll, a pinch zooms the picture.
     let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
     scroll.minimumNumberOfTouches = 2
+    scroll.maximumNumberOfTouches = 2
     scroll.allowedScrollTypesMask = .all
-    let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
     let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
-    for g in [tap, secondaryClick, twoFingerTap, drag, scroll, hover, pinch] as [UIGestureRecognizer] {
+    for g in [fingerTap, fingerTwoTap, fingerPan, fingerThreePan, pointerClick, secondaryClick, pointerDrag, hover, scroll, pinch]
+      as [UIGestureRecognizer]
+    {
       addGestureRecognizer(g)
     }
-    tap.require(toFail: twoFingerTap)
     pinch.delegate = self
     scroll.delegate = self
+    placeCursor()
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -232,6 +285,7 @@ final class VideoInputView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     presenter.layout(in: bounds, scale: window?.screen.nativeScale ?? traitCollection.displayScale)
+    placeCursor()
   }
 
   private var mapping: VideoMapping { presenter.mapping(in: bounds) }
@@ -261,29 +315,156 @@ final class VideoInputView: UIView {
 
   private func position(_ g: UIGestureRecognizer) -> (Float, Float) { mapping.normalize(g.location(in: self)) }
 
-  @objc private func tapped(_ g: UITapGestureRecognizer) {
-    let (x, y) = position(g)
-    send(.pointerMove(x: x, y: y))
-    send(.pointerButton(.left, down: true, x: x, y: y, clicks: 1))
-    send(.pointerButton(.left, down: false, x: x, y: y, clicks: 1))
+  private func click(_ button: MouseButton, at p: (Float, Float)) {
+    send(.pointerMove(x: p.0, y: p.1))
+    send(.pointerButton(button, down: true, x: p.0, y: p.1, clicks: 1))
+    send(.pointerButton(button, down: false, x: p.0, y: p.1, clicks: 1))
   }
 
-  @objc private func rightClicked(_ g: UITapGestureRecognizer) {
-    let (x, y) = position(g)
-    send(.pointerButton(.right, down: true, x: x, y: y, clicks: 1))
-    send(.pointerButton(.right, down: false, x: x, y: y, clicks: 1))
+  private var cursorPosition: (Float, Float) { (Float(cursor.x), Float(cursor.y)) }
+
+  // MARK: Fingers
+
+  @objc private func fingerTapped(_ g: UITapGestureRecognizer) {
+    switch mode {
+    case .touch: click(usesRightButton ? .right : .left, at: position(g))
+    case .trackpad:
+      click(.left, at: cursorPosition)
+      lastTap = Date()
+    }
   }
 
-  @objc private func dragged(_ g: UIPanGestureRecognizer) {
-    let (x, y) = position(g)
+  @objc private func fingerTwoTapped(_ g: UITapGestureRecognizer) {
+    click(.right, at: mode == .touch ? position(g) : cursorPosition)
+  }
+
+  @objc private func fingerPanned(_ g: UIPanGestureRecognizer) {
+    switch mode {
+    case .touch:
+      // The finger drags what it touches, with the button the switch picks.
+      let p = position(g)
+      let button: MouseButton = usesRightButton ? .right : .left
+      switch g.state {
+      case .began:
+        send(.pointerMove(x: p.0, y: p.1))
+        send(.pointerButton(button, down: true, x: p.0, y: p.1, clicks: 1))
+      case .changed:
+        send(.pointerMove(x: p.0, y: p.1))
+      case .ended, .cancelled, .failed:
+        send(.pointerButton(button, down: false, x: p.0, y: p.1, clicks: 1))
+      default:
+        break
+      }
+    case .trackpad:
+      // One finger moves the cursor; right after a tap it drags (tap, then touch and move, as on a Mac).
+      if g.state == .began, Date().timeIntervalSince(lastTap) < 0.35 { beginTrackpadDrag() }
+      trackpad(g)
+    }
+  }
+
+  /// Three fingers drag in trackpad mode.
+  @objc private func fingerThreePanned(_ g: UIPanGestureRecognizer) {
+    guard mode == .trackpad else { return }
+    if g.state == .began { beginTrackpadDrag() }
+    trackpad(g)
+  }
+
+  private func beginTrackpadDrag() {
+    trackpadDragging = true
+    let p = cursorPosition
+    send(.pointerButton(.left, down: true, x: p.0, y: p.1, clicks: 1))
+  }
+
+  /// Moves the cursor by the fingers' movement, faster the faster they move, and ends a drag with the gesture.
+  private func trackpad(_ g: UIPanGestureRecognizer) {
+    switch g.state {
+    case .changed:
+      let t = g.translation(in: self)
+      g.setTranslation(.zero, in: self)
+      let v = g.velocity(in: self)
+      moveCursor(by: t, speed: hypot(v.x, v.y))
+    case .ended, .cancelled, .failed:
+      if trackpadDragging {
+        trackpadDragging = false
+        let p = cursorPosition
+        send(.pointerButton(.left, down: false, x: p.0, y: p.1, clicks: 1))
+      }
+    default:
+      break
+    }
+  }
+
+  private func moveCursor(by delta: CGPoint, speed: CGFloat) {
+    let map = mapping
+    let base = map.baseRect
+    guard base.width > 0, base.height > 0 else { return }
+    let gain = 1.2 + min(speed / 600, 2.5)
+    cursor.x = min(max(cursor.x + delta.x * gain / base.width * map.visible.width, 0), 1)
+    cursor.y = min(max(cursor.y + delta.y * gain / base.height * map.visible.height, 0), 1)
+    // Zoomed in, the picture follows the cursor to its edge.
+    presenter.reveal(cursor)
+    let p = cursorPosition
+    send(.pointerMove(x: p.0, y: p.1))
+    placeCursor()
+    setNeedsLayout()
+  }
+
+  private func centerOfView() -> CGPoint {
+    let v = mapping.visible
+    return CGPoint(x: v.x + v.width / 2, y: v.y + v.height / 2)
+  }
+
+  private func placeCursor() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    cursorLayer.isHidden = mode != .trackpad
+    let r = mapping.rect(for: NormalizedRect(x: cursor.x, y: cursor.y, width: 0, height: 0))
+    cursorLayer.position = r.origin
+    CATransaction.commit()
+  }
+
+  /// An arrow like the system's: white with a dark outline, its tip at the layer's position.
+  private static func makeCursorLayer() -> CAShapeLayer {
+    let path = UIBezierPath()
+    path.move(to: .zero)
+    path.addLine(to: CGPoint(x: 0, y: 17))
+    path.addLine(to: CGPoint(x: 4.2, y: 13.2))
+    path.addLine(to: CGPoint(x: 7, y: 19.5))
+    path.addLine(to: CGPoint(x: 9.6, y: 18.4))
+    path.addLine(to: CGPoint(x: 6.9, y: 12.3))
+    path.addLine(to: CGPoint(x: 12.4, y: 12.3))
+    path.close()
+    let layer = CAShapeLayer()
+    layer.path = path.cgPath
+    layer.fillColor = UIColor.white.cgColor
+    layer.strokeColor = UIColor.black.cgColor
+    layer.lineWidth = 1.2
+    layer.lineJoin = .round
+    layer.bounds = CGRect(x: 0, y: 0, width: 13, height: 20)
+    layer.anchorPoint = .zero
+    layer.zPosition = 10
+    layer.shadowOpacity = 0.3
+    layer.shadowRadius = 1.5
+    layer.shadowOffset = CGSize(width: 0, height: 1)
+    return layer
+  }
+
+  // MARK: A real trackpad or mouse
+
+  @objc private func pointerClicked(_ g: UITapGestureRecognizer) { click(.left, at: position(g)) }
+
+  @objc private func pointerRightClicked(_ g: UITapGestureRecognizer) { click(.right, at: position(g)) }
+
+  @objc private func pointerDragged(_ g: UIPanGestureRecognizer) {
+    let p = position(g)
     switch g.state {
     case .began:
-      send(.pointerMove(x: x, y: y))
-      send(.pointerButton(.left, down: true, x: x, y: y, clicks: 1))
+      send(.pointerMove(x: p.0, y: p.1))
+      send(.pointerButton(.left, down: true, x: p.0, y: p.1, clicks: 1))
     case .changed:
-      send(.pointerMove(x: x, y: y))
+      send(.pointerMove(x: p.0, y: p.1))
     case .ended, .cancelled, .failed:
-      send(.pointerButton(.left, down: false, x: x, y: y, clicks: 1))
+      send(.pointerButton(.left, down: false, x: p.0, y: p.1, clicks: 1))
     default:
       break
     }
@@ -300,8 +481,11 @@ final class VideoInputView: UIView {
 
   @objc private func hovered(_ g: UIHoverGestureRecognizer) {
     guard g.state == .changed || g.state == .began else { return }
-    let (x, y) = position(g)
-    send(.pointerMove(x: x, y: y))
+    let p = position(g)
+    // The trackpad cursor follows a real pointer, so the two never disagree.
+    cursor = mapping.sourcePoint(g.location(in: self))
+    placeCursor()
+    send(.pointerMove(x: p.0, y: p.1))
   }
 
   // MARK: Keyboard

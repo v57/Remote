@@ -16,6 +16,9 @@ public struct SessionView: View {
   @State private var showsKeyboard = false
   @State private var showsSettings = false
   @State private var showsWindows = false
+  /// What fingers do (iPhone and iPad), kept between sessions; in touch mode, whether taps use the right button.
+  @AppStorage("RemoteTouchMode") private var touchMode = TouchMode.touch
+  @State private var usesRightButton = false
 
   /// `onClose` adds a close button (iPhone and iPad, where the session covers the screen); `openWindow` opens one of
   /// the host's windows as its own stream (a tab, or a window on the Mac).
@@ -27,8 +30,11 @@ public struct SessionView: View {
 
   public var body: some View {
     ZStack {
-      RemoteVideoView(presenter: session.presenter, send: { session.send($0) }, showsKeyboard: showsKeyboard)
-        .ignoresSafeArea()
+      RemoteVideoView(
+        presenter: session.presenter, send: { session.send($0) }, showsKeyboard: showsKeyboard, touchMode: touchMode,
+        usesRightButton: usesRightButton
+      )
+      .ignoresSafeArea()
       if case .streaming(let info) = session.state {
         if showsStats {
           StatsBadge(stats: session.stats, info: info, presenter: session.presenter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(8)
@@ -45,6 +51,7 @@ public struct SessionView: View {
         if let onClose { Button("Close", systemImage: "xmark", action: onClose).labelStyle(.iconOnly).buttonStyle(.kit) }
         Button("Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
           .labelStyle(.iconOnly).buttonStyle(.kit)
+        touchControls
         controls
       }
       .padding(8)
@@ -54,6 +61,25 @@ public struct SessionView: View {
     .kitSheet(isPresented: $showsSettings) { StreamSettingsSheet(session: session) { showsSettings = false } }
     .kitSheet(isPresented: $showsWindows) {
       WindowsSheet(session: session, openWindow: openWindow) { showsWindows = false }
+    }
+  }
+
+  /// Touch or trackpad, and in touch mode which button a tap presses.
+  @ViewBuilder private var touchControls: some View {
+    Button(
+      touchMode == .touch ? "Touch" : "Trackpad",
+      systemImage: touchMode == .touch ? "hand.point.up.left" : "rectangle.and.hand.point.up.left"
+    ) {
+      touchMode = touchMode == .touch ? .trackpad : .touch
+    }
+    .buttonStyle(.kit)
+    .help("Touch: tap where you click. Trackpad: move a cursor as on a Mac trackpad.")
+    if touchMode == .touch {
+      if usesRightButton {
+        Button("Right click", systemImage: "computermouse.fill") { usesRightButton = false }.buttonStyle(.kitPrimary)
+      } else {
+        Button("Left click", systemImage: "computermouse") { usesRightButton = true }.buttonStyle(.kit)
+      }
     }
   }
 

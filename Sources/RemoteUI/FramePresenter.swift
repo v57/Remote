@@ -108,6 +108,18 @@ nonisolated final class FramePresenter: @unchecked Sendable {
   /// Shows just `rect` of the source.
   func show(_ rect: NormalizedRect) { setVisible(rect) }
 
+  /// Moves the zoomed-in view as little as it takes to keep `point` (0...1 of the source) on screen.
+  func reveal(_ point: CGPoint) {
+    var v = visible
+    guard !v.isFull else { return }
+    let margin = v.width * 0.03
+    if point.x < v.x + margin { v.x = point.x - margin }
+    if point.x > v.x + v.width - margin { v.x = point.x + margin - v.width }
+    if point.y < v.y + margin { v.y = point.y - margin }
+    if point.y > v.y + v.height - margin { v.y = point.y + margin - v.height }
+    if v != visible { setVisible(v) }
+  }
+
   private func setVisible(_ rect: NormalizedRect) {
     let clamped = rect.width >= 0.999 ? NormalizedRect.full : rect.clamped(minimum: 1 / Self.maxZoom)
     let changed = lock.withLock { () -> Bool in
