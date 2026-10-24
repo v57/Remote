@@ -35,6 +35,7 @@ public final class ViewerSession: Identifiable {
   public private(set) var stats = RemoteViewer.Stats()
   let presenter = FramePresenter()
   private var viewer: RemoteViewer?
+  private var linkFinder: WiredLinkFinder?
 
   init(host: DiscoveredHost) {
     self.host = host
@@ -51,6 +52,19 @@ public final class ViewerSession: Identifiable {
       viewer.onFrame = { presenter.present($0) }
       viewer.onStateChange = { [weak self] state in Task { @MainActor in self?.state = state } }
       viewer.onStats = { [weak self] stats in Task { @MainActor in self?.stats = stats } }
+      // Connected over Wi-Fi with a cable to the host: move to the cable (no loss, a fraction of the latency).
+      // `RemoteStayOnLink` (Debug) keeps it where it is, to measure Wi-Fi.
+      let stays = UserDefaults.standard.bool(forKey: "RemoteStayOnLink")
+        || ProcessInfo.processInfo.environment["RemoteStayOnLink"] != nil
+      viewer.onLinks = { [weak self, weak viewer] links in
+        guard !stays, !QUICTransport.usesWiredLink(connection) else { return }
+        let finder = WiredLinkFinder(links: links, identity: identity) { [weak viewer] in viewer?.move(to: $0) }
+        Task { @MainActor in
+          self?.linkFinder?.stop()
+          self?.linkFinder = finder
+          finder.start()
+        }
+      }
       self.viewer = viewer
       viewer.start()
     } catch {
@@ -61,6 +75,8 @@ public final class ViewerSession: Identifiable {
   func send(_ event: InputEvent) { viewer?.send(event) }
 
   public func close() {
+    linkFinder?.stop()
+    linkFinder = nil
     viewer?.close()
     viewer = nil
   }
@@ -181,6 +197,10 @@ public final class HostController {
       let listener = QUICListener(
         identity: identity, serviceName: advertises ? Device.name : nil, port: Self.defaultPort,
         loopbackOnly: loopbackOnly)
+      if !loopbackOnly {
+        let port = Self.defaultPort
+        host.links = { HostLinks(port: port, addresses: WiredLinks.localAddresses()) }
+      }
       try listener.start { connection in host.accept(connection) }
       self.host = host
       self.listener = listener
