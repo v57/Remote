@@ -1,0 +1,279 @@
+import Foundation
+
+// The wire protocol: little-endian, a tag byte per message. Control messages travel on the reliable channel,
+// video fragments in datagrams (Media.swift).
+
+public enum VideoCodec: UInt8, Sendable, CaseIterable {
+  case h264 = 1
+  case hevc = 2
+  case av1 = 3
+}
+
+public enum Role: UInt8, Sendable {
+  case host = 1
+  case viewer = 2
+}
+
+public struct Hello: Sendable, Equatable {
+  public static let protocolVersion: UInt16 = 1
+
+  public var version: UInt16
+  public var role: Role
+  public var deviceName: String
+  /// Codecs this side can decode (viewer) or encode (host).
+  public var codecs: [VideoCodec]
+  /// The viewer's preferred longest side and frame rate.
+  public var maxDimension: UInt16
+  public var maxFPS: UInt8
+
+  public init(
+    version: UInt16 = Hello.protocolVersion, role: Role, deviceName: String, codecs: [VideoCodec],
+    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60
+  ) {
+    self.version = version
+    self.role = role
+    self.deviceName = deviceName
+    self.codecs = codecs
+    self.maxDimension = maxDimension
+    self.maxFPS = maxFPS
+  }
+}
+
+public enum PairingState: Sendable, Equatable {
+  /// The host hasn't decided yet; both sides show `code` so the user can compare them.
+  case pending(code: String)
+  case approved
+  case denied
+}
+
+public struct StreamInfo: Sendable, Equatable {
+  public var codec: VideoCodec
+  public var width: UInt16
+  public var height: UInt16
+  public var fps: UInt8
+  public var bitrate: UInt32
+
+  public init(codec: VideoCodec, width: UInt16, height: UInt16, fps: UInt8, bitrate: UInt32) {
+    self.codec = codec
+    self.width = width
+    self.height = height
+    self.fps = fps
+    self.bitrate = bitrate
+  }
+}
+
+public enum MouseButton: UInt8, Sendable {
+  case left = 0
+  case right = 1
+  case middle = 2
+}
+
+public struct KeyModifiers: OptionSet, Sendable, Hashable {
+  public let rawValue: UInt8
+  public init(rawValue: UInt8) { self.rawValue = rawValue }
+  public static let shift = KeyModifiers(rawValue: 1 << 0)
+  public static let control = KeyModifiers(rawValue: 1 << 1)
+  public static let option = KeyModifiers(rawValue: 1 << 2)
+  public static let command = KeyModifiers(rawValue: 1 << 3)
+  public static let capsLock = KeyModifiers(rawValue: 1 << 4)
+}
+
+public enum InputEvent: Sendable, Equatable {
+  /// Normalized to the streamed surface, 0...1.
+  case pointerMove(x: Float, y: Float)
+  case pointerButton(MouseButton, down: Bool, x: Float, y: Float, clicks: UInt8)
+  /// Points; positive y scrolls content down (as a wheel moved toward the user).
+  case scroll(dx: Float, dy: Float, continuous: Bool)
+  /// A USB HID keyboard usage (page 7), so keys mean positions, not characters.
+  case key(usage: UInt16, down: Bool, modifiers: KeyModifiers)
+  /// Committed text (soft keyboards, input methods).
+  case text(String)
+}
+
+public enum ControlMessage: Sendable, Equatable {
+  case hello(Hello)
+  case pairing(PairingState)
+  case streamStarted(StreamInfo)
+  case requestKeyframe
+  case input(InputEvent)
+  case ping(UInt64)
+  case pong(UInt64)
+  case bye
+}
+
+// MARK: - Encoding
+
+public struct WireWriter {
+  public private(set) var data = Data()
+  public init() {}
+
+  public mutating func u8(_ v: UInt8) { data.append(v) }
+  public mutating func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+  public mutating func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+  public mutating func u64(_ v: UInt64) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+  public mutating func f32(_ v: Float) { u32(v.bitPattern) }
+  public mutating func bool(_ v: Bool) { u8(v ? 1 : 0) }
+  public mutating func bytes(_ d: Data) { data.append(d) }
+  /// A string with a 16-bit length prefix.
+  public mutating func string(_ s: String) {
+    let utf8 = Data(s.utf8.prefix(Int(UInt16.max)))
+    u16(UInt16(utf8.count))
+    data.append(utf8)
+  }
+}
+
+public enum WireError: Error, Equatable {
+  case truncated
+  case unknownTag(UInt8)
+  case invalidValue
+}
+
+public struct WireReader {
+  let data: Data
+  public private(set) var offset: Int
+
+  public init(_ data: Data) {
+    self.data = data
+    self.offset = data.startIndex
+  }
+
+  public var remaining: Int { data.endIndex - offset }
+
+  mutating func take(_ n: Int) throws -> Data {
+    guard n >= 0, remaining >= n else { throw WireError.truncated }
+    defer { offset += n }
+    return data[offset..<offset + n]
+  }
+
+  mutating func integer<T: FixedWidthInteger>(_: T.Type) throws -> T {
+    let bytes = try take(MemoryLayout<T>.size)
+    var value = T.zero
+    for (i, b) in bytes.enumerated() { value |= T(b) << (8 * i) }
+    return value
+  }
+
+  public mutating func u8() throws -> UInt8 { try integer(UInt8.self) }
+  public mutating func u16() throws -> UInt16 { try integer(UInt16.self) }
+  public mutating func u32() throws -> UInt32 { try integer(UInt32.self) }
+  public mutating func u64() throws -> UInt64 { try integer(UInt64.self) }
+  public mutating func f32() throws -> Float { Float(bitPattern: try u32()) }
+  public mutating func bool() throws -> Bool { try u8() != 0 }
+  public mutating func bytes(_ n: Int) throws -> Data { try take(n) }
+  public mutating func rest() -> Data { (try? take(remaining)) ?? Data() }
+  public mutating func string() throws -> String {
+    let n = Int(try u16())
+    return String(decoding: try take(n), as: UTF8.self)
+  }
+}
+
+extension ControlMessage {
+  enum Tag: UInt8 {
+    case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye
+  }
+
+  public func encoded() -> Data {
+    var w = WireWriter()
+    switch self {
+    case .hello(let h):
+      w.u8(Tag.hello.rawValue)
+      w.u16(h.version)
+      w.u8(h.role.rawValue)
+      w.string(h.deviceName)
+      w.u8(UInt8(h.codecs.count))
+      for c in h.codecs { w.u8(c.rawValue) }
+      w.u16(h.maxDimension)
+      w.u8(h.maxFPS)
+    case .pairing(let p):
+      w.u8(Tag.pairing.rawValue)
+      switch p {
+      case .pending(let code): w.u8(0); w.string(code)
+      case .approved: w.u8(1)
+      case .denied: w.u8(2)
+      }
+    case .streamStarted(let s):
+      w.u8(Tag.streamStarted.rawValue)
+      w.u8(s.codec.rawValue)
+      w.u16(s.width)
+      w.u16(s.height)
+      w.u8(s.fps)
+      w.u32(s.bitrate)
+    case .requestKeyframe:
+      w.u8(Tag.requestKeyframe.rawValue)
+    case .input(let e):
+      w.u8(Tag.input.rawValue)
+      e.encode(into: &w)
+    case .ping(let t):
+      w.u8(Tag.ping.rawValue)
+      w.u64(t)
+    case .pong(let t):
+      w.u8(Tag.pong.rawValue)
+      w.u64(t)
+    case .bye:
+      w.u8(Tag.bye.rawValue)
+    }
+    return w.data
+  }
+
+  public init(decoding data: Data) throws {
+    var r = WireReader(data)
+    let raw = try r.u8()
+    guard let tag = Tag(rawValue: raw) else { throw WireError.unknownTag(raw) }
+    switch tag {
+    case .hello:
+      let version = try r.u16()
+      guard let role = Role(rawValue: try r.u8()) else { throw WireError.invalidValue }
+      let name = try r.string()
+      let count = Int(try r.u8())
+      var codecs: [VideoCodec] = []
+      for _ in 0..<count { if let c = VideoCodec(rawValue: try r.u8()) { codecs.append(c) } }
+      self = .hello(
+        Hello(version: version, role: role, deviceName: name, codecs: codecs, maxDimension: try r.u16(), maxFPS: try r.u8()))
+    case .pairing:
+      switch try r.u8() {
+      case 0: self = .pairing(.pending(code: try r.string()))
+      case 1: self = .pairing(.approved)
+      case 2: self = .pairing(.denied)
+      default: throw WireError.invalidValue
+      }
+    case .streamStarted:
+      guard let codec = VideoCodec(rawValue: try r.u8()) else { throw WireError.invalidValue }
+      self = .streamStarted(
+        StreamInfo(codec: codec, width: try r.u16(), height: try r.u16(), fps: try r.u8(), bitrate: try r.u32()))
+    case .requestKeyframe: self = .requestKeyframe
+    case .input: self = .input(try InputEvent(from: &r))
+    case .ping: self = .ping(try r.u64())
+    case .pong: self = .pong(try r.u64())
+    case .bye: self = .bye
+    }
+  }
+}
+
+extension InputEvent {
+  func encode(into w: inout WireWriter) {
+    switch self {
+    case .pointerMove(let x, let y):
+      w.u8(1); w.f32(x); w.f32(y)
+    case .pointerButton(let b, let down, let x, let y, let clicks):
+      w.u8(2); w.u8(b.rawValue); w.bool(down); w.f32(x); w.f32(y); w.u8(clicks)
+    case .scroll(let dx, let dy, let continuous):
+      w.u8(3); w.f32(dx); w.f32(dy); w.bool(continuous)
+    case .key(let usage, let down, let modifiers):
+      w.u8(4); w.u16(usage); w.bool(down); w.u8(modifiers.rawValue)
+    case .text(let s):
+      w.u8(5); w.string(s)
+    }
+  }
+
+  init(from r: inout WireReader) throws {
+    switch try r.u8() {
+    case 1: self = .pointerMove(x: try r.f32(), y: try r.f32())
+    case 2:
+      guard let b = MouseButton(rawValue: try r.u8()) else { throw WireError.invalidValue }
+      self = .pointerButton(b, down: try r.bool(), x: try r.f32(), y: try r.f32(), clicks: try r.u8())
+    case 3: self = .scroll(dx: try r.f32(), dy: try r.f32(), continuous: try r.bool())
+    case 4: self = .key(usage: try r.u16(), down: try r.bool(), modifiers: KeyModifiers(rawValue: try r.u8()))
+    case 5: self = .text(try r.string())
+    default: throw WireError.invalidValue
+    }
+  }
+}
