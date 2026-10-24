@@ -322,7 +322,7 @@ public struct HostPanel: View {
           }
           FormRow(
             "Control like a local mouse",
-            help: "Focuses the window and moves this Mac's pointer, so web pages and hover work; off, input reaches it in the background",
+            help: "Focuses the window and moves this Mac's pointer, so hover works too; off, input reaches it in the background",
             systemImage: "cursorarrow.click", hue: .blue
           ) {
             Toggle("Control like a local mouse", isOn: $controller.controlsLikeLocalMouse)

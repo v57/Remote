@@ -236,9 +236,10 @@ public final class HostController {
   public var bitrate: Int?
   /// Send a smaller picture, for the viewer to upscale, when the bitrate is too low for a sharp full-size one.
   public var scalesResolution = true
-  /// Shared windows: control them like a local mouse (focus the window, move this Mac's pointer), so web pages and
-  /// hover work; off, input reaches the window in the background without disturbing whoever uses this Mac.
-  public var controlsLikeLocalMouse = true
+  /// Shared windows: control them like a local mouse (focus the window, move this Mac's pointer), so hover works
+  /// too; off (the default), input reaches the window in the background without disturbing whoever uses this Mac,
+  /// web pages' clicks through Accessibility.
+  public var controlsLikeLocalMouse = false
 
   private var host: RemoteHost?
   private var listener: QUICListener?
