@@ -236,6 +236,9 @@ public final class HostController {
   public var bitrate: Int?
   /// Send a smaller picture, for the viewer to upscale, when the bitrate is too low for a sharp full-size one.
   public var scalesResolution = true
+  /// Shared windows: control them like a local mouse (focus the window, move this Mac's pointer), so web pages and
+  /// hover work; off, input reaches the window in the background without disturbing whoever uses this Mac.
+  public var controlsLikeLocalMouse = true
 
   private var host: RemoteHost?
   private var listener: QUICListener?
@@ -269,7 +272,16 @@ public final class HostController {
       let placement: WindowCaptureSource.Placement = usesVirtualDisplay ? .virtualDisplay : .inPlace
       let source = source
       let stress = stressPattern
-      let injector: any InputInjector = useTestPattern ? RecordingInjector() : MacInputInjector()
+      let injector: any InputInjector =
+        if useTestPattern {
+          RecordingInjector()
+        } else {
+          {
+            let mac = MacInputInjector()
+            mac.controlsLikeLocalMouse = controlsLikeLocalMouse
+            return mac
+          }()
+        }
       let host = RemoteHost(
         configuration: {
           var configuration = RemoteHost.Configuration(deviceName: Device.name, fingerprint: identity.fingerprint)

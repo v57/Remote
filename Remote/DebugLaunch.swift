@@ -9,7 +9,8 @@ import RemoteUI
 /// `-RemoteAutoApprove YES` approves every viewer, `-RemoteConnect host:port` opens a session,
 /// `-RemoteLocalOnly YES` shares to this Mac only, without Bonjour (no local network or firewall prompts),
 /// `-RemoteBitrate <bits per second>` caps the stream's bitrate and `-RemoteScaling NO` keeps the full resolution
-/// however low it goes (to compare with a smaller picture upscaled on the viewer).
+/// however low it goes (to compare with a smaller picture upscaled on the viewer), `-RemoteLocalMouse NO` sends a
+/// shared window's input in the background instead of focusing it and moving the pointer.
 enum DebugLaunch {
   static func apply(host: HostController, connect: (DiscoveredHost) -> Void) {
     #if DEBUG
@@ -22,6 +23,9 @@ enum DebugLaunch {
     let bitrate = defaults.integer(forKey: "RemoteBitrate")
     if bitrate > 0 { host.bitrate = bitrate }
     if defaults.object(forKey: "RemoteScaling") != nil { host.scalesResolution = defaults.bool(forKey: "RemoteScaling") }
+    if defaults.object(forKey: "RemoteLocalMouse") != nil {
+      host.controlsLikeLocalMouse = defaults.bool(forKey: "RemoteLocalMouse")
+    }
     if let share = defaults.string(forKey: "RemoteShare") {
       host.source =
         switch share {
