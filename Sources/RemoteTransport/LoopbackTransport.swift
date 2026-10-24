@@ -4,12 +4,13 @@ import RemoteCore
 /// Two in-process connections wired to each other, for tests and for measuring the other layers without a network.
 /// `datagramLoss` drops that fraction of datagrams, both ways.
 public enum LoopbackTransport {
-  public static func pair(datagramLoss: Double = 0, hostName: String = "host", viewerName: String = "viewer")
-    -> (host: any Connection, viewer: any Connection)
-  {
+  public static func pair(
+    datagramLoss: Double = 0, hostName: String = "host", viewerName: String = "viewer",
+    viewerFingerprint: String = "loopback-viewer"
+  ) -> (host: any Connection, viewer: any Connection) {
     let host = LoopbackConnection(identity: PeerIdentity(fingerprint: "loopback-host", name: hostName), loss: datagramLoss)
     let viewer = LoopbackConnection(
-      identity: PeerIdentity(fingerprint: "loopback-viewer", name: viewerName), loss: datagramLoss)
+      identity: PeerIdentity(fingerprint: viewerFingerprint, name: viewerName), loss: datagramLoss)
     host.peer = viewer
     viewer.peer = host
     return (host, viewer)
