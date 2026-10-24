@@ -26,7 +26,7 @@ public final class FrameScaler: @unchecked Sendable {
       guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &output) == kCVReturnSuccess, let output,
         VTPixelTransferSessionTransferImage(session, from: source, to: output) == noErr
       else { return frame }
-      return VideoFrame(image: output, width: width, height: height, time: frame.time)
+      return VideoFrame(image: output, width: width, height: height, time: frame.time, region: frame.region)
     }
   }
 

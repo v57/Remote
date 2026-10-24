@@ -179,6 +179,7 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
     let codec = settings.codec
     let properties: CFDictionary? = options.isEmpty ? nil : options as CFDictionary
     let image = frame.image as! CVPixelBuffer
+    let region = frame.region
     VTCompressionSessionEncodeFrame(
       session, imageBuffer: image, presentationTimeStamp: CMTime(value: CMTimeValue(time), timescale: 1_000_000),
       duration: .invalid, frameProperties: properties, infoFlagsOut: nil
@@ -188,6 +189,7 @@ public final class VideoToolboxEncoder: VideoEncoder, @unchecked Sendable {
       else { return }
       encoded.index = self?.nextOutputIndex() ?? frameIndex
       encoded.isRefresh = refresh && !encoded.isKeyframe
+      encoded.region = region
       self?.encoded(encoded, forced: forced)
       onEncoded(encoded)
     }

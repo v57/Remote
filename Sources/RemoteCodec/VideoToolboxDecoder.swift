@@ -37,6 +37,7 @@ public final class VideoToolboxDecoder: VideoDecoder, @unchecked Sendable {
 
     guard let sample = Self.sample(frame.data, format: format, time: frame.time) else { return }
     let time = frame.time
+    let region = frame.region
     let onFrame = onFrame
     let onNeedsKeyframe = onNeedsKeyframe
     let kind = frame.isKeyframe ? "keyframe" : frame.isRefresh ? "refresh" : "frame"
@@ -49,7 +50,9 @@ public final class VideoToolboxDecoder: VideoDecoder, @unchecked Sendable {
         return
       }
       onFrame(
-        VideoFrame(image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: time))
+        VideoFrame(
+          image: image, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image), time: time,
+          region: region))
     }
     if status != noErr {
       remoteLog("decoder", "\(kind) \(index) rejected: \(status)")
