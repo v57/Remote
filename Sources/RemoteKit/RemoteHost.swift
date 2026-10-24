@@ -263,6 +263,8 @@ public final class RemoteHost: @unchecked Sendable {
         connectionID = link
         self.forwarder = forwarder
         resumedAt = orphaned
+        // Announce the stream again on the new link: an announcement sent on the old one as the viewer left is lost.
+        streamInfo = nil
         return old
       }
       remoteLog("host", "the viewer moved to another link")

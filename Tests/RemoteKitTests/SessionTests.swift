@@ -182,8 +182,9 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let before = probe.frames.count
     #expect(await waitUntil { probe.frames.count >= before + 30 })
     #expect(sources.value == 1)
-    // Control messages travel on the new link too: pings come back.
+    // Control messages travel on the new link too: pings come back, and the stream is announced there.
     #expect(await waitUntil(5) { stats.last?.roundTrip != nil })
+    #expect(probe.lock.withLock { probe.states.filter { if case .streaming = $0 { true } else { false } }.count } >= 1)
     #expect(!probe.lock.withLock { probe.states.contains { if case .closed = $0 { true } else { false } } })
     viewer.close()
   }

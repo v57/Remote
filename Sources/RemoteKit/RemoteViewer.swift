@@ -149,7 +149,10 @@ public final class RemoteViewer: @unchecked Sendable {
   }
 
   /// Asks which windows the host lets this viewer pick; the answer comes to `onWindows`.
-  public func requestWindows() { sendMessage(.listWindows) }
+  public func requestWindows() {
+    remoteLog("viewer", "asking for the host's windows")
+    sendMessage(.listWindows)
+  }
 
   /// Shows another of the host's windows in this stream.
   public func selectWindow(_ id: UInt32) {
@@ -278,6 +281,7 @@ public final class RemoteViewer: @unchecked Sendable {
       if info.window != 0 { lock.withLock { window = info.window } }
       set(.streaming(info))
     case .windows(let list):
+      remoteLog("viewer", "the host's windows: \(list.map { "\($0.id) \($0.app)" })")
       onWindows?(list)
     case .pong(let sent):
       let rtt = Double(Clock.now() - sent) / 1000
