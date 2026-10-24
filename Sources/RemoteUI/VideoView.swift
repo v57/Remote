@@ -37,10 +37,14 @@ final class VideoInputView: NSView {
     super.init(frame: .zero)
     wantsLayer = true
     layer?.backgroundColor = NSColor.black.cgColor
-    presenter.layer.frame = bounds
     layer?.addSublayer(presenter.layer)
+    // A new stream size moves the Metal layer to the video's new rectangle.
     presenter.onSizeChange = { [weak self] _ in
-      DispatchQueue.main.async { self?.window?.invalidateCursorRects(for: self!) }
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.needsLayout = true
+        self.window?.invalidateCursorRects(for: self)
+      }
     }
   }
 
@@ -52,10 +56,12 @@ final class VideoInputView: NSView {
 
   override func layout() {
     super.layout()
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    presenter.layer.frame = bounds
-    CATransaction.commit()
+    presenter.layout(in: bounds, scale: window?.backingScaleFactor ?? 2)
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    needsLayout = true
   }
 
   override func viewDidMoveToWindow() {
@@ -181,6 +187,7 @@ final class VideoInputView: UIView {
     super.init(frame: .zero)
     backgroundColor = .black
     layer.addSublayer(presenter.layer)
+    presenter.onSizeChange = { [weak self] _ in DispatchQueue.main.async { self?.setNeedsLayout() } }
     isMultipleTouchEnabled = true
     keyboard.owner = self
     addSubview(keyboard)
@@ -204,10 +211,7 @@ final class VideoInputView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    presenter.layer.frame = bounds
-    CATransaction.commit()
+    presenter.layout(in: bounds, scale: window?.screen.nativeScale ?? traitCollection.displayScale)
   }
 
   private var mapping: VideoMapping { VideoMapping(bounds: bounds, videoSize: presenter.videoSize) }

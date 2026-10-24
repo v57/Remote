@@ -23,8 +23,10 @@ public struct SessionView: View {
     ZStack {
       RemoteVideoView(presenter: session.presenter, send: { session.send($0) }, showsKeyboard: showsKeyboard)
         .ignoresSafeArea()
-      if case .streaming = session.state {
-        if showsStats { StatsBadge(stats: session.stats).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(8) }
+      if case .streaming(let info) = session.state {
+        if showsStats {
+          StatsBadge(stats: session.stats, info: info, presenter: session.presenter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(8)
+        }
       } else {
         SessionStatus(state: session.state, hostName: session.host.name)
       }
@@ -87,10 +89,13 @@ struct PairingCodeView: View {
 
 struct StatsBadge: View {
   let stats: RemoteViewer.Stats
+  let info: StreamInfo
+  let presenter: FramePresenter
 
   var body: some View {
     VStack(alignment: .trailing, spacing: 2) {
       Text("\(stats.framesPerSecond) fps")
+      Text("\(info.width)×\(info.height) \(presenter.upscales ? "MetalFX" : presenter.renderer.rawValue)")
       Text(String(format: "%.1f Mbps", Double(stats.bitsPerSecond) / 1_000_000))
       if let rtt = stats.roundTrip { Text(String(format: "%.1f ms", rtt)) }
       if stats.lossRate > 0 { Text(String(format: "%.1f%% loss", stats.lossRate * 100)) }

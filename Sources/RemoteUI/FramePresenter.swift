@@ -1,41 +1,102 @@
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import QuartzCore
 import RemoteCore
 
-/// Shows decoded frames as they arrive, with no queue: each frame is marked to display immediately. The layer does
-/// colour management, so HDR and wide colour come for free later. (A Metal presenter can replace it behind the same
-/// call: Ideas/Remote Capture.md, pacing.)
+/// Shows decoded frames as they arrive, with no queue. Through Metal with MetalFX upscaling where the GPU has it
+/// (`MetalRenderer`), otherwise through an `AVSampleBufferDisplayLayer` with each frame marked to display immediately.
+/// `RemoteRenderer` (a default or environment variable, Debug) picks one to compare: `metalfx`, `bilinear` (Metal
+/// without MetalFX) or `layer`.
 nonisolated final class FramePresenter: @unchecked Sendable {
-  let layer = AVSampleBufferDisplayLayer()
+  enum Renderer: String, Sendable {
+    case metalFX = "MetalFX"
+    case bilinear = "Bilinear"
+    case layer = "Display layer"
+  }
+
+  let layer: CALayer
+  let renderer: Renderer
+  private let metal: MetalRenderer?
+  private let display: AVSampleBufferDisplayLayer?
   private let lock = NSLock()
   private var format: CMVideoFormatDescription?
   private var size: CGSize = .zero
   var onSizeChange: (@Sendable (CGSize) -> Void)?
 
   init() {
-    layer.videoGravity = .resizeAspect
+    let asked = UserDefaults.standard.string(forKey: "RemoteRenderer")
+      ?? ProcessInfo.processInfo.environment["RemoteRenderer"]
+    let metal: MetalRenderer? =
+      switch asked?.lowercased() {
+      case "layer": nil
+      case "bilinear": MetalRenderer(mode: .bilinear)
+      default: MetalRenderer(mode: .metalFX) ?? MetalRenderer(mode: .bilinear)
+      }
+    self.metal = metal
+    if let metal {
+      layer = metal.layer
+      display = nil
+      renderer = metal.mode == .metalFX ? .metalFX : .bilinear
+    } else {
+      let display = AVSampleBufferDisplayLayer()
+      display.videoGravity = .resizeAspect
+      layer = display
+      self.display = display
+      renderer = .layer
+    }
+    remoteLog("viewer", "renderer: \(renderer.rawValue)")
   }
 
   var videoSize: CGSize { lock.withLock { size } }
 
+  /// Whether frames go through MetalFX right now (the picture is smaller than the view).
+  var upscales: Bool { metal?.upscales ?? false }
+
+  /// Places the layer in its view (main thread): the display layer fills it and fits the video itself; the Metal
+  /// layer covers just the video's rectangle, at the screen's pixel density.
+  func layout(in bounds: CGRect, scale: CGFloat) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if let metal {
+      let rect = VideoMapping(bounds: bounds, videoSize: videoSize).videoRect
+      layer.frame = rect
+      layer.contentsScale = scale
+      metal.setOutputSize(CGSize(width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded()))
+    } else {
+      layer.frame = bounds
+    }
+    CATransaction.commit()
+  }
+
   /// Any thread.
   func present(_ frame: VideoFrame) {
     let buffer = frame.image as! CVPixelBuffer
-    let (description, changed): (CMVideoFormatDescription?, Bool) = lock.withLock {
+    let changed = lock.withLock { () -> Bool in
+      let newSize = CGSize(width: frame.width, height: frame.height)
+      defer { size = newSize }
+      return newSize != size
+    }
+    if let metal {
+      metal.present(buffer)
+    } else if let display {
+      enqueue(buffer, time: frame.time, into: display)
+    }
+    if changed { onSizeChange?(CGSize(width: frame.width, height: frame.height)) }
+  }
+
+  private func enqueue(_ buffer: CVPixelBuffer, time: UInt64, into display: AVSampleBufferDisplayLayer) {
+    let description: CMVideoFormatDescription? = lock.withLock {
       if format == nil || !CMVideoFormatDescriptionMatchesImageBuffer(format!, imageBuffer: buffer) {
         var created: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &created)
         format = created
       }
-      let newSize = CGSize(width: frame.width, height: frame.height)
-      let changed = newSize != size
-      size = newSize
-      return (format, changed)
+      return format
     }
     guard let description else { return }
     var timing = CMSampleTimingInfo(
-      duration: .invalid, presentationTimeStamp: CMTime(value: CMTimeValue(frame.time), timescale: 1_000_000),
+      duration: .invalid, presentationTimeStamp: CMTime(value: CMTimeValue(time), timescale: 1_000_000),
       decodeTimeStamp: .invalid)
     var sample: CMSampleBuffer?
     guard
@@ -51,10 +112,9 @@ nonisolated final class FramePresenter: @unchecked Sendable {
         dictionary, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
         Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
     }
-    let renderer = layer.sampleBufferRenderer
+    let renderer = display.sampleBufferRenderer
     if renderer.requiresFlushToResumeDecoding || renderer.status == .failed { renderer.flush() }
     renderer.enqueue(sample)
-    if changed { onSizeChange?(CGSize(width: frame.width, height: frame.height)) }
   }
 }
 
