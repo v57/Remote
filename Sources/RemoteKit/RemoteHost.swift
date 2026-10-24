@@ -331,6 +331,7 @@ public final class RemoteHost: @unchecked Sendable {
         switchWindow(to: id)
       case .input(let event):
         guard lock.withLock({ approved }), let geometry = lock.withLock({ source })?.geometry else { return }
+        remoteLog("input", "\(event)")
         host.injector.inject(event, into: geometry)
       case .ping(let t):
         send(.pong(t))
