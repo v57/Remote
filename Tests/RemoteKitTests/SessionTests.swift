@@ -32,6 +32,20 @@ final class ViewerProbe: @unchecked Sendable {
   var streaming: Bool { lock.withLock { states.contains { if case .streaming = $0 { true } else { false } } } }
 }
 
+final class StatsProbe: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stats: [RemoteViewer.Stats] = []
+  func add(_ s: RemoteViewer.Stats) { lock.withLock { stats.append(s) } }
+  var last: RemoteViewer.Stats? { lock.withLock { stats.last } }
+}
+
+final class Counter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  func increment() { lock.withLock { count += 1 } }
+  var value: Int { lock.withLock { count } }
+}
+
 func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
   let deadline = Date().addingTimeInterval(timeout)
   while Date() < deadline {
@@ -107,6 +121,60 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     viewer.start()
     // Losses cost frames until the next keyframe, but the stream keeps going.
     #expect(await waitUntil(15) { probe.frames.count >= 40 })
+    viewer.close()
+  }
+
+  @Test func parityRepairsMostLosses() async {
+    let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
+    let host = makeHost(trust: trust, injector: RecordingInjector())
+    let (hostSide, viewerSide) = LoopbackTransport.pair(datagramLoss: 0.05)
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    let stats = StatsProbe()
+    viewer.onStats = { stats.add($0) }
+    host.accept(hostSide)
+    viewer.start()
+    #expect(await waitUntil(15) { probe.frames.count >= 120 })
+    let last = stats.last
+    viewer.close()
+    // 5% of datagrams lost both ways: parity rebuilds frames, and few are lost outright.
+    #expect((last?.repairedFrames ?? 0) > 0)
+    #expect((last?.lostFrames ?? 99) <= 3)
+  }
+
+  @Test func viewerMovesToAnotherLinkWithoutRestartingTheStream() async {
+    let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
+    let sources = Counter()
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60),
+      trust: trust, injector: RecordingInjector(),
+      makeSource: {
+        sources.increment()
+        return SyntheticSource(width: 640, height: 360)
+      })
+    host.links = { HostLinks(port: 1, addresses: ["fe80::1"]) }
+    let (wifiHost, wifiViewer) = LoopbackTransport.pair()
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: wifiViewer, trust: MemoryTrustStore())
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    let links = Counter()
+    viewer.onLinks = { _ in links.increment() }
+    host.accept(wifiHost)
+    viewer.start()
+    #expect(await waitUntil { probe.frames.count >= 10 })
+    #expect(links.value == 1)
+    let (cableHost, cableViewer) = LoopbackTransport.pair()
+    host.accept(cableHost)
+    viewer.move(to: [cableViewer])
+    let stats = StatsProbe()
+    viewer.onStats = { stats.add($0) }
+    let before = probe.frames.count
+    #expect(await waitUntil { probe.frames.count >= before + 30 })
+    #expect(sources.value == 1)
+    // Control messages travel on the new link too: pings come back.
+    #expect(await waitUntil(5) { stats.last?.roundTrip != nil })
+    #expect(!probe.lock.withLock { probe.states.contains { if case .closed = $0 { true } else { false } } })
     viewer.close()
   }
 

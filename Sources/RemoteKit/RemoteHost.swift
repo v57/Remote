@@ -54,6 +54,8 @@ public final class RemoteHost: @unchecked Sendable {
   private let makeEncoder: EncoderFactory
   private let lock = NSLock()
   private var session: Session?
+  /// Connections whose peer isn't known yet.
+  private var connecting: [Session] = []
 
   public var onPairingRequest: (@Sendable (PairingRequest) -> Void)?
   public var onStateChange: (@Sendable (State) -> Void)?
@@ -70,34 +72,49 @@ public final class RemoteHost: @unchecked Sendable {
     self.makeEncoder = makeEncoder
   }
 
-  /// Takes a new connection. A second viewer is turned away while one is connected.
+  /// The host's wired link-local addresses and port, sent to the viewer so it can move to a cable (set by the app,
+  /// which knows the network side).
+  public var links: (@Sendable () -> HostLinks?)?
+
+  /// Takes a new connection. Once its peer is known: a second viewer is turned away while one is connected, and the
+  /// connected viewer arriving again over another link (the USB cable) moves the session there.
   public func accept(_ connection: any Connection) {
     let session = Session(host: self, connection: connection)
-    let accepted = lock.withLock { () -> Bool in
-      guard self.session == nil else { return false }
-      self.session = session
-      return true
-    }
-    if accepted {
-      session.start()
-    } else {
-      // Say why once the link is up (a QUIC stream exists only then), then hang up.
-      let name = configuration.deviceName
-      connection.start { event in
-        guard case .ready = event else { return }
-        connection.sendMessage(ControlMessage.bye(reason: "\(name) is already shared with another device.").encoded())
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { connection.close() }
-      }
-    }
+    lock.withLock { connecting.append(session) }
+    session.start()
   }
 
   public func disconnect() {
     lock.withLock { session }?.close()
   }
 
+  fileprivate enum Placement {
+    case primary
+    case moved(into: Session)
+    case busy
+  }
+
+  /// Decides what a new connection's session is, once its peer is known.
+  fileprivate func place(_ candidate: Session, peer: PeerIdentity) -> Placement {
+    lock.withLock {
+      connecting.removeAll { $0 === candidate }
+      guard let current = session else {
+        session = candidate
+        return .primary
+      }
+      if current !== candidate, current.peerFingerprint == peer.fingerprint, current.isApproved { return .moved(into: current) }
+      return .busy
+    }
+  }
+
   fileprivate func ended(_ session: Session) {
-    lock.withLock { if self.session === session { self.session = nil } }
-    onStateChange?(.idle)
+    let wasCurrent = lock.withLock { () -> Bool in
+      connecting.removeAll { $0 === session }
+      guard self.session === session else { return false }
+      self.session = nil
+      return true
+    }
+    if wasCurrent { onStateChange?(.idle) }
   }
 
   // MARK: - One viewer
@@ -105,17 +122,38 @@ public final class RemoteHost: @unchecked Sendable {
   fileprivate final class Session: @unchecked Sendable {
     // Strong on purpose: the host drops the session when it ends, which breaks the cycle.
     let host: RemoteHost
-    let connection: any Connection
+    /// The link in use; replaced when the viewer moves to another one.
+    private(set) var connection: any Connection
+    private var connectionID = 0
     let lock = NSLock()
     var peer: PeerIdentity?
     var hello: Hello?
     var approved = false
     var source: (any CaptureSource)?
     var encoder: (any VideoEncoder)?
-    var forceKeyframe = false
-    var lastForcedKeyframe: UInt64 = 0
+    var request: EncodeRequest = .normal
+    var lastRecovery: UInt64 = 0
     var streamInfo: StreamInfo?
     var closed = false
+    /// The share of parity shards per block, and the encoder's bitrate, tuned from the viewer's loss reports.
+    var parity = 0.15
+    var bitrate = 0
+    var calmSeconds = 0
+    var queuedSeconds = 0
+    /// Long-term reference tokens by frame index since the latest keyframe: a keyframe clears the decoder's
+    /// references, so acknowledgements of earlier frames must not reach the encoder.
+    var ltrTokens: [UInt32: UInt32] = [:]
+    var lastDecrease: UInt64 = 0
+    lazy var pacer = DatagramPacer { [weak self] packet in self?.lock.withLock({ self?.connection })?.sendDatagram(packet) }
+    /// Another session's link this one now only forwards from (the viewer moved there).
+    weak var movedInto: Session?
+
+    private static let linkIDs = NSLock()
+    nonisolated(unsafe) private static var lastLinkID = 0
+    static func nextLinkID() -> Int { linkIDs.withLock { lastLinkID += 1; return lastLinkID } }
+
+    var peerFingerprint: String? { lock.withLock { peer?.fingerprint } }
+    var isApproved: Bool { lock.withLock { approved } }
 
     init(host: RemoteHost, connection: any Connection) {
       self.host = host
@@ -123,13 +161,28 @@ public final class RemoteHost: @unchecked Sendable {
     }
 
     func start() {
-      connection.start { [weak self] event in self?.handle(event) }
+      let id = lock.withLock { () -> Int in
+        connectionID = Session.nextLinkID()
+        return connectionID
+      }
+      connection.start { [weak self] event in self?.handle(event, link: id) }
     }
 
-    func handle(_ event: ConnectionEvent) {
+    func handle(_ event: ConnectionEvent, link: Int) {
+      if let target = movedInto { return target.handle(event, link: link) }
+      guard link == lock.withLock({ connectionID }) else { return }  // the link the viewer left
       switch event {
       case .ready(let identity):
         lock.withLock { peer = identity }
+        switch host.place(self, peer: identity) {
+        case .primary: break
+        case .moved(let current):
+          movedInto = current
+          current.move(to: connection, link: link, forwarder: self)
+        case .busy:
+          send(.bye(reason: "\(host.configuration.deviceName) is already shared with another device."))
+          DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [connection] in connection.close() }
+        }
       case .message(let data):
         guard let message = try? ControlMessage(decoding: data) else { return }
         handle(message)
@@ -138,6 +191,25 @@ public final class RemoteHost: @unchecked Sendable {
       case .closed:
         teardown()
       }
+    }
+
+    /// The viewer reached this host again over `newConnection` (a better link): stream there from now on.
+    /// The session the new link's events arrive at, kept alive here: the connection holds it weakly.
+    var forwarder: Session?
+
+    func move(to newConnection: any Connection, link: Int, forwarder: Session) {
+      let old = lock.withLock { () -> any Connection in
+        let old = connection
+        connection = newConnection
+        connectionID = link
+        self.forwarder = forwarder
+        return old
+      }
+      remoteLog("host", "the viewer moved to another link")
+      // The viewer closes the old link once it has switched; the host's side may be ready first, so it only
+      // closes it later, in case the viewer never does.
+      DispatchQueue.global().asyncAfter(deadline: .now() + 2) { old.close() }
+      requestRecovery(.keyframe)
     }
 
     func handle(_ message: ControlMessage) {
@@ -159,7 +231,13 @@ public final class RemoteHost: @unchecked Sendable {
           host.onPairingRequest?(request)
         }
       case .requestKeyframe:
-        requestKeyframe()
+        remoteLog("host", "the viewer asks for a recovery point")
+        requestRecovery(.recovery)
+      case .ackLTR(let index):
+        let (encoder, token) = lock.withLock { (encoder, ltrTokens[index]) }
+        if let token { encoder?.acknowledge(ltrToken: token) }
+      case .lossReport(let report):
+        adapt(to: report)
       case .input(let event):
         guard lock.withLock({ approved }), let geometry = lock.withLock({ source })?.geometry else { return }
         host.injector.inject(event, into: geometry)
@@ -167,7 +245,7 @@ public final class RemoteHost: @unchecked Sendable {
         send(.pong(t))
       case .bye:
         close()
-      case .pairing, .streamStarted, .pong:
+      case .pairing, .streamStarted, .pong, .links:
         break
       }
     }
@@ -177,6 +255,7 @@ public final class RemoteHost: @unchecked Sendable {
       if remember { host.trust.trust(peer.fingerprint, name: hello.deviceName) }
       lock.withLock { approved = true }
       send(.pairing(.approved))
+      if let links = host.links?(), !links.addresses.isEmpty { send(.links(links)) }
       startStreaming(hello)
     }
 
@@ -205,12 +284,14 @@ public final class RemoteHost: @unchecked Sendable {
       lock.lock()
       if closed { lock.unlock(); return }
       if encoder == nil {
+        // Start below the ceiling and climb: a first burst at full rate was lost on Wi-Fi.
+        if bitrate == 0 { bitrate = min(host.configuration.bitrate, 8_000_000) }
         let settings = EncoderSettings(
-          codec: codec, width: frame.width, height: frame.height, fps: fps, bitrate: host.configuration.bitrate)
+          codec: codec, width: frame.width, height: frame.height, fps: fps, bitrate: bitrate)
         encoder = try? host.makeEncoder(settings) { [weak self] encoded in self?.sendFrame(encoded) }
       }
-      let force = forceKeyframe
-      forceKeyframe = false
+      let request = self.request
+      self.request = .normal
       let encoder = encoder
       let info = StreamInfo(
         codec: codec, width: UInt16(frame.width), height: UInt16(frame.height), fps: UInt8(fps),
@@ -222,28 +303,86 @@ public final class RemoteHost: @unchecked Sendable {
         send(.streamStarted(info))
         host.onStateChange?(.streaming(viewer: lock.withLock { hello?.deviceName } ?? "", info))
       }
-      encoder?.encode(frame, forceKeyframe: force)
+      encoder?.encode(frame, request: request)
     }
 
     func sendFrame(_ frame: EncodedFrame) {
-      for packet in MediaPacket.packetize(frame, maxDatagramSize: connection.maxDatagramSize) {
-        connection.sendDatagram(packet)
+      lock.withLock {
+        if frame.isKeyframe { ltrTokens = [:] }
+        if let token = frame.ltrToken {
+          ltrTokens[frame.index] = token
+          if ltrTokens.count > 64, let oldest = ltrTokens.keys.min() { ltrTokens[oldest] = nil }
+        }
+      }
+      if frame.isRecoveryPoint {
+        remoteLog("host", "frame \(frame.index) \(frame.isKeyframe ? "keyframe" : "refresh") \(frame.data.count) bytes")
+      }
+      let (parity, fps, bitrate) = lock.withLock {
+        (parity, Int(streamInfo?.fps ?? 60), encoder?.settings.bitrate ?? host.configuration.bitrate)
+      }
+      let packets = MediaPacket.packetize(frame, maxDatagramSize: lock.withLock { connection }.maxDatagramSize, parity: parity)
+      pacer.enqueue(packets, interval: 1 / Double(max(fps, 1)), bitrate: bitrate)
+    }
+
+    /// A recovery point (`.recovery`: from an acknowledged long-term reference when the encoder has one) or a
+    /// keyframe, at most every 200 ms.
+    func requestRecovery(_ kind: EncodeRequest) {
+      let now = Clock.now()
+      let (encoder, frame): ((any VideoEncoder)?, VideoFrame?) = lock.withLock {
+        guard kind == .keyframe || now - lastRecovery > 200_000 else { return (nil, nil) }
+        lastRecovery = now
+        request = kind
+        return (encoder, source?.lastFrame)
+      }
+      // When the screen is still nothing new arrives, so encode the last frame again.
+      if let encoder, let frame {
+        lock.withLock { request = .normal }
+        encoder.encode(frame, request: kind)
       }
     }
 
-    func requestKeyframe() {
+    /// Adapts to the link from the viewer's report each second.
+    ///
+    /// Sending more than the link carries doesn't lose datagrams at first: they queue (in QUIC and the access point),
+    /// frames arrive later and later, and acknowledgements and recovery requests wait behind the video. Wi-Fi adds
+    /// its own 25–35 ms of jitter even when nearly idle (an iPad, 2026-10-24), so only loss parity can't cover (over
+    /// 8%) or frames queuing 60 ms or more for two seconds in a row cut the bitrate by a fifth; two calm seconds (under
+    /// 3% loss and 40 ms) raise it by 15%, up to the configured bitrate. Parity covers the loss that remains: 10% plus
+    /// twice the loss rate, at most 35%.
+    func adapt(to report: LossReport) {
       let now = Clock.now()
-      let (encoder, frame): ((any VideoEncoder)?, VideoFrame?) = lock.withLock {
-        guard now - lastForcedKeyframe > 200_000 else { return (nil, nil) }
-        lastForcedKeyframe = now
-        forceKeyframe = true
-        return (encoder, source?.lastFrame)
+      let queue = Int(report.queueDelayMs)
+      let loss = report.lossRate
+      let (bitrate, parity, encoder, changed) = lock.withLock {
+        () -> (Int, Double, (any VideoEncoder)?, Bool) in
+        let ceiling = host.configuration.bitrate
+        if self.bitrate == 0 { self.bitrate = encoder?.settings.bitrate ?? ceiling }
+        let old = self.bitrate
+        queuedSeconds = queue >= 60 ? queuedSeconds + 1 : 0
+        if loss > 0.08 || queuedSeconds >= 2 {
+          calmSeconds = 0
+          if now - lastDecrease > 900_000 {
+            self.bitrate = max(2_000_000, Int(Double(self.bitrate) * 0.8))
+            lastDecrease = now
+          }
+        } else if loss < 0.03, queue < 40 {
+          calmSeconds += 1
+          if calmSeconds >= 2 {
+            self.bitrate = min(ceiling, Int(Double(self.bitrate) * 1.15))
+            calmSeconds = 0
+          }
+        } else {
+          calmSeconds = 0
+        }
+        self.parity = min(0.35, 0.1 + loss * 2)
+        return (self.bitrate, self.parity, encoder, self.bitrate != old)
       }
-      // When the screen is still nothing new arrives, so encode the last frame again as a keyframe.
-      if let encoder, let frame {
-        lock.withLock { forceKeyframe = false }
-        encoder.encode(frame, forceKeyframe: true)
-      }
+      if changed { encoder?.setBitrate(bitrate) }
+      remoteLog(
+        "host",
+        String(
+          format: "loss %.1f%% queue %d ms rtt %d ms, %d repaired %d lost → %.1f Mbps, parity %.0f%%", loss * 100, queue,
+          report.roundTripMs, report.repairedFrames, report.lostFrames, Double(bitrate) / 1_000_000, parity * 100))
     }
 
     func send(_ message: ControlMessage) {
@@ -262,6 +401,8 @@ public final class RemoteHost: @unchecked Sendable {
         defer { self.source = nil; self.encoder = nil }
         return (self.source, self.encoder)
       }
+      pacer.stop()
+      lock.withLock { forwarder = nil }
       encoder?.invalidate()
       #if os(macOS)
       if let geometry = source?.geometry, geometry.processID == nil {
