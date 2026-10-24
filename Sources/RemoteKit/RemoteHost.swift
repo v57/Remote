@@ -3,8 +3,9 @@ import RemoteCodec
 import RemoteCore
 import RemoteInput
 
-/// Serves one viewer at a time: approves it (or asks the user), then streams the capture source and injects its
-/// input. Every layer comes in from outside, so tests and experiments can swap any of them.
+/// Serves one viewer at a time, in as many streams as it opens (one per window): approves it (or asks the user),
+/// then streams each stream's capture source and injects its input. Every layer comes in from outside, so tests and
+/// experiments can swap any of them.
 public final class RemoteHost: @unchecked Sendable {
   public struct Configuration: Sendable {
     public var deviceName: String
@@ -56,9 +57,23 @@ public final class RemoteHost: @unchecked Sendable {
   private let trust: any TrustStore
   private let makeEncoder: EncoderFactory
   private let lock = NSLock()
-  private var session: Session?
-  /// Connections whose peer isn't known yet.
+  private var sessions: [Session] = []
+  /// Connections whose viewer and stream aren't known yet.
   private var connecting: [Session] = []
+
+  /// The windows a viewer may pick, and a capture source for one (set by the app when viewers choose what they see;
+  /// nil when the host shares one thing).
+  public struct WindowSources: Sendable {
+    public var list: @Sendable () -> [WindowInfo]
+    public var make: @Sendable (UInt32) -> (any CaptureSource)?
+    public init(list: @escaping @Sendable () -> [WindowInfo], make: @escaping @Sendable (UInt32) -> (any CaptureSource)?) {
+      self.list = list
+      self.make = make
+    }
+  }
+  public var windowSources: WindowSources?
+  /// The most streams one viewer may open.
+  public var maxStreams = 8
 
   public var onPairingRequest: (@Sendable (PairingRequest) -> Void)?
   public var onStateChange: (@Sendable (State) -> Void)?
@@ -79,8 +94,9 @@ public final class RemoteHost: @unchecked Sendable {
   /// which knows the network side).
   public var links: (@Sendable () -> HostLinks?)?
 
-  /// Takes a new connection. Once its peer is known: a second viewer is turned away while one is connected, and the
-  /// connected viewer arriving again over another link (the USB cable) moves the session there.
+  /// Takes a new connection. Once its viewer and stream are known (its hello): another viewer is turned away while
+  /// one is connected, the connected viewer's stream arriving again over another link (the USB cable) moves there,
+  /// and a new stream of the connected viewer is one more stream.
   public func accept(_ connection: any Connection) {
     let session = Session(host: self, connection: connection)
     lock.withLock { connecting.append(session) }
@@ -88,8 +104,11 @@ public final class RemoteHost: @unchecked Sendable {
   }
 
   public func disconnect() {
-    lock.withLock { session }?.close()
+    for session in lock.withLock({ sessions + connecting }) { session.close() }
   }
+
+  /// Streams open now.
+  public var streamCount: Int { lock.withLock { sessions.count } }
 
   fileprivate enum Placement {
     case primary
@@ -97,27 +116,30 @@ public final class RemoteHost: @unchecked Sendable {
     case busy
   }
 
-  /// Decides what a new connection's session is, once its peer is known.
-  fileprivate func place(_ candidate: Session, peer: PeerIdentity) -> Placement {
+  /// Decides what a new connection's session is, once its viewer and stream are known.
+  fileprivate func place(_ candidate: Session, peer: PeerIdentity, stream: UInt64) -> Placement {
     lock.withLock {
       connecting.removeAll { $0 === candidate }
-      guard let current = session else {
-        session = candidate
-        return .primary
+      if let same = sessions.first(where: {
+        $0 !== candidate && $0.peerFingerprint == peer.fingerprint && $0.streamID == stream && $0.isApproved
+      }) {
+        return .moved(into: same)
       }
-      if current !== candidate, current.peerFingerprint == peer.fingerprint, current.isApproved { return .moved(into: current) }
-      return .busy
+      let mine = sessions.filter { $0.peerFingerprint == peer.fingerprint }
+      guard sessions.count == mine.count, mine.count < maxStreams else { return .busy }
+      sessions.append(candidate)
+      return .primary
     }
   }
 
   fileprivate func ended(_ session: Session) {
-    let wasCurrent = lock.withLock { () -> Bool in
+    let (wasOpen, nowIdle) = lock.withLock { () -> (Bool, Bool) in
       connecting.removeAll { $0 === session }
-      guard self.session === session else { return false }
-      self.session = nil
-      return true
+      guard sessions.contains(where: { $0 === session }) else { return (false, false) }
+      sessions.removeAll { $0 === session }
+      return (true, sessions.isEmpty)
     }
-    if wasCurrent { onStateChange?(.idle) }
+    if wasOpen, nowIdle { onStateChange?(.idle) }
   }
 
   // MARK: - One viewer
@@ -132,6 +154,21 @@ public final class RemoteHost: @unchecked Sendable {
     var peer: PeerIdentity?
     var hello: Hello?
     var approved = false
+    /// Which of the viewer's streams this is, and whether the host has placed it yet.
+    var streamID: UInt64 = 0
+    var placed = false
+    /// What the viewer asked for: its settings, the part of the source it shows (empty: hidden, so paused), and the
+    /// window (0: what the host shares).
+    var viewerSettings = StreamSettings.automatic
+    var viewport = NormalizedRect.full
+    var windowID: UInt32 = 0
+    var title = ""
+    var codec: VideoCodec = .hevc
+    var capture = CaptureSettings()
+    /// A codec or frame rate change takes a new encoder.
+    var rebuildEncoder = false
+    /// Frame numbers continue across encoders, so the viewer's reassembly doesn't see them start over.
+    var frameCounter: UInt32 = 0
     var source: (any CaptureSource)?
     var encoder: (any VideoEncoder)?
     var request: EncodeRequest = .normal
@@ -188,15 +225,6 @@ public final class RemoteHost: @unchecked Sendable {
       switch event {
       case .ready(let identity):
         lock.withLock { peer = identity }
-        switch host.place(self, peer: identity) {
-        case .primary: break
-        case .moved(let current):
-          movedInto = current
-          current.move(to: connection, link: link, forwarder: self)
-        case .busy:
-          send(.bye(reason: "\(host.configuration.deviceName) is already shared with another device."))
-          DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [connection] in connection.close() }
-        }
       case .message(let data):
         guard let message = try? ControlMessage(decoding: data) else { return }
         handle(message)
@@ -250,6 +278,23 @@ public final class RemoteHost: @unchecked Sendable {
         // A viewer that moved links says hello again in case this host had given up on it; this session hadn't.
         if isApproved { return }
         guard viewerHello.role == .viewer, let peer = lock.withLock({ peer }) else { return close() }
+        if !lock.withLock({ placed }) {
+          lock.withLock {
+            placed = true
+            streamID = viewerHello.streamID
+          }
+          switch host.place(self, peer: peer, stream: viewerHello.streamID) {
+          case .primary: break
+          case .moved(let current):
+            movedInto = current
+            current.move(to: connection, link: lock.withLock { connectionID }, forwarder: self)
+            return
+          case .busy:
+            send(.bye(reason: "\(host.configuration.deviceName) is already shared with another device."))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [connection] in connection.close() }
+            return
+          }
+        }
         lock.withLock { hello = viewerHello }
         if host.trust.isTrusted(peer.fingerprint) {
           approve(remember: false)
@@ -274,6 +319,14 @@ public final class RemoteHost: @unchecked Sendable {
         adapt(to: report)
       case .nack(let entries):
         resend(entries)
+      case .streamSettings(let settings):
+        apply(settings)
+      case .viewport(let rect):
+        show(rect)
+      case .listWindows:
+        send(.windows(host.windowSources?.list() ?? []))
+      case .selectWindow(let id):
+        switchWindow(to: id)
       case .input(let event):
         guard lock.withLock({ approved }), let geometry = lock.withLock({ source })?.geometry else { return }
         host.injector.inject(event, into: geometry)
@@ -281,7 +334,7 @@ public final class RemoteHost: @unchecked Sendable {
         send(.pong(t))
       case .bye:
         close()
-      case .pairing, .streamStarted, .pong, .links:
+      case .pairing, .streamStarted, .pong, .links, .windows:
         break
       }
     }
@@ -296,18 +349,32 @@ public final class RemoteHost: @unchecked Sendable {
     }
 
     func startStreaming(_ hello: Hello) {
-      let config = host.configuration
-      guard let codec = config.codecs.first(where: { hello.codecs.contains($0) }) else {
+      guard let codec = lock.withLock({ chosenCodec(hello) }) else {
         send(.bye(reason: "No video format both devices support."))
         return close()
       }
-      let settings = CaptureSettings(
-        fps: min(config.fps, Int(hello.maxFPS)), maxDimension: min(config.maxDimension, Int(hello.maxDimension)))
-      let source = host.makeSource()
-      lock.withLock { self.source = source }
+      // The window the viewer asked for when the host lets viewers choose, otherwise what the host shares.
+      var source = host.makeSource()
+      var window: UInt32 = 0
+      if hello.window != 0, let picked = host.windowSources?.make(hello.window) {
+        source = picked
+        window = hello.window
+      }
+      let settings = lock.withLock { () -> CaptureSettings in
+        self.codec = codec
+        self.source = source
+        windowID = window
+        title = source.name
+        capture = captureSettings()
+        return capture
+      }
+      start(source, settings)
+    }
+
+    private func start(_ source: any CaptureSource, _ settings: CaptureSettings) {
       Task {
         do {
-          try await source.start(settings) { [weak self] frame in self?.encode(frame, codec: codec, fps: settings.fps) }
+          try await source.start(settings) { [weak self] frame in self?.encode(frame) }
         } catch {
           remoteLog("host", "capture failed: \(error)")
           self.send(.bye(reason: "The host couldn't capture its screen: \(error.localizedDescription)"))
@@ -316,14 +383,103 @@ public final class RemoteHost: @unchecked Sendable {
       }
     }
 
-    func encode(_ captured: VideoFrame, codec: VideoCodec, fps: Int) {
+    /// The codec (under `lock`): the viewer's choice when both sides have it, otherwise the first both have.
+    private func chosenCodec(_ hello: Hello) -> VideoCodec? {
+      let common = host.configuration.codecs.filter { hello.codecs.contains($0) }
+      if let wanted = viewerSettings.codec, common.contains(wanted) { return wanted }
+      return common.first
+    }
+
+    /// Capture settings from the viewer's (under `lock`): its frame rate and size when it set them, otherwise the
+    /// host's defaults within the viewer's screen; the region it shows.
+    private func captureSettings() -> CaptureSettings {
+      let config = host.configuration
+      let screen = Int(hello?.maxDimension ?? 2560)
+      let fps = viewerSettings.fps > 0 ? Int(viewerSettings.fps) : min(config.fps, Int(hello?.maxFPS ?? 60))
+      let dimension =
+        viewerSettings.maxDimension > 0 ? min(Int(viewerSettings.maxDimension), 3840) : min(config.maxDimension, screen)
+      return CaptureSettings(fps: fps, maxDimension: dimension, region: viewport.isEmpty ? capture.region : viewport.clamped())
+    }
+
+    /// The highest bitrate: the viewer's cap when it set one, otherwise the host's.
+    private var ceiling: Int {
+      viewerSettings.maxBitrate > 0 ? min(Int(viewerSettings.maxBitrate), 200_000_000) : host.configuration.bitrate
+    }
+
+    /// The viewer changed its settings: a new codec or frame rate takes a new encoder, a lower bitrate cap applies
+    /// at once (a higher one is climbed to), and size and frame rate go to the capture.
+    func apply(_ settings: StreamSettings) {
+      let (source, capture, encoder, bitrate) = lock.withLock {
+        () -> ((any CaptureSource)?, CaptureSettings, (any VideoEncoder)?, Int?) in
+        viewerSettings = settings
+        let codec = hello.flatMap { chosenCodec($0) } ?? self.codec
+        let newCapture = captureSettings()
+        if codec != self.codec || newCapture.fps != self.capture.fps { rebuildEncoder = true }
+        self.codec = codec
+        self.capture = newCapture
+        var lowered: Int?
+        if self.bitrate > ceiling {
+          self.bitrate = ceiling
+          lowered = ceiling
+        }
+        return (self.source, newCapture, self.encoder, lowered)
+      }
+      remoteLog("host", "viewer settings: \(settings)")
+      if let bitrate { encoder?.setBitrate(bitrate) }
+      if let source { Task { await source.update(capture) } }
+    }
+
+    /// The viewer shows `rect` of the source: capture just that, at full detail; nothing pauses the stream.
+    func show(_ rect: NormalizedRect) {
+      let (source, capture, resumed) = lock.withLock { () -> ((any CaptureSource)?, CaptureSettings, Bool) in
+        let wasPaused = viewport.isEmpty
+        viewport = rect
+        if !rect.isEmpty { self.capture = captureSettings() }
+        return (self.source, self.capture, wasPaused && !rect.isEmpty)
+      }
+      remoteLog("host", rect.isEmpty ? "the viewer hid the stream: paused" : "viewport \(rect)")
+      guard !rect.isEmpty, let source else { return }
+      Task { await source.update(capture) }
+      if resumed { requestRecovery(.keyframe) }
+    }
+
+    /// Shows another window in this stream, when the host lets viewers choose.
+    func switchWindow(to id: UInt32) {
+      guard let replacement = host.windowSources?.make(id) else { return }
+      let (old, settings) = lock.withLock { () -> ((any CaptureSource)?, CaptureSettings) in
+        let old = source
+        source = replacement
+        windowID = id
+        title = replacement.name
+        viewport = .full
+        capture = captureSettings()
+        capture.region = .full
+        return (old, capture)
+      }
+      remoteLog("host", "switching to window \(id)")
+      Task {
+        await old?.stop()
+        self.start(replacement, settings)
+      }
+    }
+
+    func encode(_ captured: VideoFrame) {
+      // A hidden stream sends nothing (its frames still update `lastFrame` for when it comes back).
+      guard lock.withLock({ !viewport.isEmpty }) else { return }
       lock.withLock { submittedFrames += 1 }
       let frame = scaled(captured)
       lock.lock()
       if closed { lock.unlock(); return }
+      let codec = self.codec
+      let fps = capture.fps
+      if rebuildEncoder {
+        rebuildEncoder = false
+        encoder?.invalidate()
+        encoder = nil
+      }
       if encoder == nil {
         // Start below the ceiling and climb: a first burst at full rate was lost on Wi-Fi.
-        if bitrate == 0 { bitrate = min(host.configuration.bitrate, 8_000_000) }
+        if bitrate == 0 { bitrate = min(ceiling, 8_000_000) }
         let settings = EncoderSettings(
           codec: codec, width: frame.width, height: frame.height, fps: fps, bitrate: bitrate)
         encoder = try? host.makeEncoder(settings) { [weak self] encoded in self?.sendFrame(encoded) }
@@ -331,9 +487,11 @@ public final class RemoteHost: @unchecked Sendable {
       let request = self.request
       self.request = .normal
       let encoder = encoder
+      let geometry = source?.geometry
       let info = StreamInfo(
-        codec: codec, width: UInt16(frame.width), height: UInt16(frame.height), fps: UInt8(fps),
-        bitrate: UInt32(host.configuration.bitrate))
+        codec: codec, width: UInt16(frame.width), height: UInt16(frame.height), fps: UInt8(clamping: fps),
+        bitrate: UInt32(clamping: ceiling), sourceWidth: UInt16(clamping: Int(geometry?.width ?? 0)),
+        sourceHeight: UInt16(clamping: Int(geometry?.height ?? 0)), window: windowID, title: title)
       let announce = streamInfo != info
       streamInfo = info
       lock.unlock()
@@ -344,8 +502,11 @@ public final class RemoteHost: @unchecked Sendable {
       encoder?.encode(frame, request: request)
     }
 
-    func sendFrame(_ frame: EncodedFrame) {
+    func sendFrame(_ encoded: EncodedFrame) {
+      var frame = encoded
       lock.withLock {
+        frameCounter &+= 1
+        frame.index = frameCounter
         encodedFrames += 1
         if frame.isKeyframe { ltrTokens = [:] }
         if let token = frame.ltrToken {
@@ -435,7 +596,7 @@ public final class RemoteHost: @unchecked Sendable {
       let loss = report.lossRate
       let (bitrate, parity, encoder, changed) = lock.withLock {
         () -> (Int, Double, (any VideoEncoder)?, Bool) in
-        let ceiling = host.configuration.bitrate
+        let ceiling = self.ceiling
         if self.bitrate == 0 { self.bitrate = encoder?.settings.bitrate ?? ceiling }
         let old = self.bitrate
         queuedSeconds = queue >= 60 ? queuedSeconds + 1 : 0

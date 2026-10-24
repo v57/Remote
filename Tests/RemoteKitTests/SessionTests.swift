@@ -14,6 +14,12 @@ final class ViewerProbe: @unchecked Sendable {
   var states: [RemoteViewer.State] = []
   var frameNumbers: [UInt32] = []
   var pairingCodes: [String] = []
+  var regions: [NormalizedRect] = []
+  var sizes: [CGSize] = []
+
+  var lastInfo: StreamInfo? {
+    lock.withLock { states.reversed().lazy.compactMap { if case .streaming(let info) = $0 { info } else { nil } }.first }
+  }
 
   func attach(_ viewer: RemoteViewer) {
     viewer.onStateChange = { [self] state in
@@ -24,7 +30,11 @@ final class ViewerProbe: @unchecked Sendable {
     }
     viewer.onFrame = { [self] frame in
       let n = SyntheticSource.readFrameNumber(from: frame.image as! CVPixelBuffer)
-      lock.withLock { if let n { frameNumbers.append(n) } }
+      lock.withLock {
+        if let n { frameNumbers.append(n) }
+        regions.append(frame.region)
+        sizes.append(CGSize(width: frame.width, height: frame.height))
+      }
     }
   }
 
@@ -189,11 +199,11 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     viewer.onStats = { stats.add($0) }
     host.accept(hostSide)
     viewer.start()
-    #expect(await waitUntil(15) { probe.frames.count >= 120 && stats.last != nil })
+    // 30% of datagrams lost, beyond what parity covers: frames come together from resends (random loss, so wait
+    // for the first rather than look at one moment).
+    #expect(await waitUntil(15) { probe.frames.count >= 120 && (stats.last?.resentFrames ?? 0) > 0 })
     let last = stats.last
     viewer.close()
-    // 30% of datagrams lost, beyond what parity covers: frames come together from resends.
-    #expect((last?.resentFrames ?? 0) > 0)
     #expect((last?.lostFrames ?? 99) <= 3)
   }
 
@@ -323,5 +333,140 @@ final class PairingRequests: @unchecked Sendable {
     #expect(try DeviceIdentity.loadOrCreate(label: label, name: "Test identity").fingerprint == created.fingerprint)
     DeviceIdentity.delete(label: label)
     #expect(try DeviceIdentity.load(label: label) == nil)
+  }
+}
+
+/// Viewer-side control of a stream: settings, viewport, windows, and several streams at once.
+@Suite(.serialized) struct StreamControlTests {
+  final class Sources: @unchecked Sendable {
+    let lock = NSLock()
+    var made: [UInt32: [SyntheticSource]] = [:]
+    func add(_ id: UInt32, _ s: SyntheticSource) { lock.withLock { made[id, default: []].append(s) } }
+    func all(_ id: UInt32) -> [SyntheticSource] { lock.withLock { made[id] ?? [] } }
+  }
+
+  /// A host whose viewer may pick window 1 (640×360) or 2 (320×240); the default is window 0 (640×360).
+  func makeHost(sources: Sources) -> RemoteHost {
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60),
+      trust: MemoryTrustStore(["loopback-viewer": "Test iPad"]), injector: RecordingInjector(),
+      makeSource: {
+        let s = SyntheticSource(width: 640, height: 360)
+        sources.add(0, s)
+        return s
+      })
+    host.windowSources = .init(
+      list: {
+        [
+          WindowInfo(id: 1, app: "Notes", title: "One", width: 640, height: 360),
+          WindowInfo(id: 2, app: "Notes", title: "Two", width: 320, height: 240),
+        ]
+      },
+      make: { id in
+        guard id == 1 || id == 2 else { return nil }
+        let s = id == 1 ? SyntheticSource(width: 640, height: 360) : SyntheticSource(width: 320, height: 240)
+        sources.add(id, s)
+        return s
+      })
+    return host
+  }
+
+  func connect(_ host: RemoteHost, window: UInt32 = 0, fingerprint: String = "loopback-viewer")
+    -> (RemoteViewer, ViewerProbe)
+  {
+    let (h, v) = LoopbackTransport.pair(viewerFingerprint: fingerprint)
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: v, trust: MemoryTrustStore(), window: window)
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    host.accept(h)
+    viewer.start()
+    return (viewer, probe)
+  }
+
+  @Test func viewerSettingsChangeTheStream() async {
+    let sources = Sources()
+    let host = makeHost(sources: sources)
+    let (viewer, probe) = connect(host)
+    #expect(await waitUntil { probe.frames.count >= 10 })
+    viewer.setSettings(StreamSettings(maxDimension: 1280, maxBitrate: 3_000_000, fps: 30, codec: .h264))
+    #expect(await waitUntil { probe.lastInfo?.codec == .h264 && probe.lastInfo?.fps == 30 })
+    #expect(probe.lastInfo?.bitrate == 3_000_000)
+    #expect(sources.all(0).first?.updates.last?.fps == 30)
+    #expect(sources.all(0).first?.updates.last?.maxDimension == 1280)
+    // The new encoder's frames still decode: numbering carries on across encoders.
+    let before = probe.frames.count
+    #expect(await waitUntil { probe.frames.count >= before + 20 })
+    viewer.close()
+  }
+
+  @Test func viewportCropsAndHidingPauses() async {
+    let sources = Sources()
+    let host = makeHost(sources: sources)
+    let (viewer, probe) = connect(host)
+    #expect(await waitUntil { probe.frames.count >= 10 })
+    let zoomed = NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+    viewer.setViewport(zoomed)
+    // The wire carries regions as 16-bit fractions.
+    func near(_ r: NormalizedRect?) -> Bool {
+      guard let r else { return false }
+      return abs(r.x - zoomed.x) + abs(r.y - zoomed.y) + abs(r.width - zoomed.width) + abs(r.height - zoomed.height) < 0.001
+    }
+    #expect(await waitUntil { near(probe.lock.withLock { probe.regions.last }) })
+    #expect(near(sources.all(0).first?.updates.last?.region))
+    viewer.setViewport(.none)
+    try? await Task.sleep(for: .milliseconds(300))
+    let paused = probe.frames.count
+    try? await Task.sleep(for: .milliseconds(500))
+    #expect(probe.frames.count <= paused + 2)
+    viewer.setViewport(.full)
+    #expect(await waitUntil { probe.frames.count >= paused + 20 && probe.lock.withLock { probe.regions.last } == .full })
+    viewer.close()
+  }
+
+  @Test func viewerListsAndSwitchesWindows() async {
+    let sources = Sources()
+    let host = makeHost(sources: sources)
+    let (viewer, probe) = connect(host, window: 1)
+    let listed = Counter()
+    viewer.onWindows = { list in if list.map(\.id) == [1, 2] { listed.increment() } }
+    #expect(await waitUntil { probe.frames.count >= 10 })
+    #expect(probe.lastInfo?.window == 1)
+    viewer.requestWindows()
+    #expect(await waitUntil { listed.value == 1 })
+    viewer.selectWindow(2)
+    #expect(await waitUntil { probe.lastInfo?.window == 2 && probe.lastInfo?.sourceWidth == 320 })
+    #expect(await waitUntil { probe.lock.withLock { probe.sizes.last } == CGSize(width: 320, height: 240) })
+    #expect(sources.all(1).count == 1 && sources.all(2).count == 1)
+    viewer.close()
+  }
+
+  @Test func oneViewerOpensSeveralStreams() async {
+    let sources = Sources()
+    let host = makeHost(sources: sources)
+    let (first, probe1) = connect(host, window: 1)
+    let (second, probe2) = connect(host, window: 2)
+    #expect(await waitUntil { probe1.frames.count >= 10 && probe2.frames.count >= 10 })
+    #expect(host.streamCount == 2)
+    #expect(probe1.lastInfo?.window == 1 && probe2.lastInfo?.window == 2)
+    first.close()
+    #expect(await waitUntil { host.streamCount == 1 })
+    let before = probe2.frames.count
+    #expect(await waitUntil { probe2.frames.count >= before + 10 })
+    second.close()
+  }
+
+  @Test func anotherViewerIsTurnedAway() async {
+    let sources = Sources()
+    let host = makeHost(sources: sources)
+    let (first, probe1) = connect(host)
+    #expect(await waitUntil { probe1.frames.count >= 5 })
+    let (stranger, probe2) = connect(host, fingerprint: "someone-else")
+    #expect(
+      await waitUntil {
+        probe2.lock.withLock { probe2.states.contains { if case .closed = $0 { true } else { false } } }
+      })
+    #expect(host.streamCount == 1)
+    first.close()
+    stranger.close()
   }
 }

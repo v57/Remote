@@ -67,12 +67,22 @@ public final class RemoteViewer: @unchecked Sendable {
   public var reconnect: (@Sendable () -> (any Connection)?)?
   /// The host's wired addresses arrived: the app may look for a cable to it and call `move(to:)`.
   public var onLinks: (@Sendable (HostLinks) -> Void)?
+  /// The windows the host lets this viewer pick (empty: it shares one thing).
+  public var onWindows: (@Sendable ([WindowInfo]) -> Void)?
 
+  /// This stream among the viewer's streams to the host, and what it asks for.
+  public let streamID = UInt64.random(in: 1...UInt64.max)
+  private var window: UInt32
+  private var settings = StreamSettings.automatic
+  private var viewport = NormalizedRect.full
+
+  /// `window` asks for that window from a host that lets viewers choose (0: what it shares).
   public init(
     deviceName: String, connection: any Connection, trust: any TrustStore, maxDimension: Int = 2560,
-    maxFPS: Int = 60,
+    maxFPS: Int = 60, window: UInt32 = 0,
     makeDecoder: DecoderFactory = { VideoToolboxDecoder(onFrame: $0, onNeedsKeyframe: $1) }
   ) {
+    self.window = window
     self.deviceName = deviceName
     self.connection = connection
     self.trust = trust
@@ -121,6 +131,34 @@ public final class RemoteViewer: @unchecked Sendable {
 
   /// The link the session uses now.
   public var currentLink: any Connection { lock.withLock { connection } }
+
+  /// Resolution, bitrate cap, frame rate and codec for this stream (0 or nil: automatic).
+  public func setSettings(_ new: StreamSettings) {
+    lock.withLock { settings = new }
+    sendMessage(.streamSettings(new))
+  }
+
+  /// The part of the source on screen: the host sends only that, at full detail. `.none` pauses the stream (it's
+  /// hidden behind another one).
+  public func setViewport(_ rect: NormalizedRect) {
+    let changed = lock.withLock { () -> Bool in
+      defer { viewport = rect }
+      return viewport != rect
+    }
+    if changed { sendMessage(.viewport(rect)) }
+  }
+
+  /// Asks which windows the host lets this viewer pick; the answer comes to `onWindows`.
+  public func requestWindows() { sendMessage(.listWindows) }
+
+  /// Shows another of the host's windows in this stream.
+  public func selectWindow(_ id: UInt32) {
+    lock.withLock {
+      window = id
+      viewport = .full
+    }
+    sendMessage(.selectWindow(id))
+  }
 
   public func close() {
     remoteLog("viewer", "closing")
@@ -177,8 +215,11 @@ public final class RemoteViewer: @unchecked Sendable {
         resuming = false
         lastHeard = Clock.now()
       }
-      // Quietly: no goodbye, the host keeps the session and streams on the new link.
-      for other in won.others + [won.old] { other.close() }
+      // Quietly: no goodbye, the host keeps the session and streams on the new link. The old link closes a little
+      // later: the host moves the stream when this link's hello arrives, and closing first would end the session.
+      for other in won.others { other.close() }
+      let old = won.old
+      DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { old.close() }
       // In case the host gave up on the old link and starts over (it ignores this otherwise).
       sendHello()
       // The host closes the old link once it has moved; the first frames on the new one start from a keyframe.
@@ -224,17 +265,20 @@ public final class RemoteViewer: @unchecked Sendable {
       set(.pairing(code: code))
     case .pairing(.approved):
       if let host = lock.withLock({ host }) { trust.trust(host.fingerprint, name: host.name) }
+      // A new session on the host (also one that started over after a reconnect) gets this stream's wishes again.
+      let (settings, viewport) = lock.withLock { (settings, viewport) }
+      if settings != .automatic { sendMessage(.streamSettings(settings)) }
+      if !viewport.isFull { sendMessage(.viewport(viewport)) }
       set(.waitingForStream)
     case .pairing(.denied):
       set(.closed(reason: "The host declined this device."))
     case .streamStarted(let info):
-      // A new size in the same stream (the host stepping its resolution with the bitrate) carries on: its keyframe
-      // brings the new parameter sets, and may already be here. Anything else starts over.
-      let resized = lock.withLock { () -> Bool in
-        if case .streaming(let current) = state { current.codec == info.codec } else { false }
-      }
-      if !resized { assembler.reset() }
+      // A new size, codec, frame rate or window carries on: the host's frame numbers continue across its encoders,
+      // and the new picture's keyframe (which may already be here) brings its parameter sets.
+      if info.window != 0 { lock.withLock { window = info.window } }
       set(.streaming(info))
+    case .windows(let list):
+      onWindows?(list)
     case .pong(let sent):
       let rtt = Double(Clock.now() - sent) / 1000
       lock.withLock { stats.roundTrip = rtt }
@@ -243,7 +287,8 @@ public final class RemoteViewer: @unchecked Sendable {
     case .bye(let reason):
       if !reason.isEmpty { set(.closed(reason: reason)) }
       lock.withLock { connection }.close()
-    case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport, .nack:
+    case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .listWindows,
+      .selectWindow:
       break
     }
   }
@@ -253,7 +298,7 @@ public final class RemoteViewer: @unchecked Sendable {
       .hello(
         Hello(
           role: .viewer, deviceName: deviceName, codecs: [.hevc, .h264], maxDimension: UInt16(maxDimension),
-          maxFPS: UInt8(maxFPS))))
+          maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window })))
   }
 
   /// The link failed or went quiet: reach the host again the way the session started, and give up after 10 s.
@@ -303,8 +348,11 @@ public final class RemoteViewer: @unchecked Sendable {
       // Pongs come back every second: silence for 2.5 s means the link is gone even if it hasn't failed (an
       // unplugged cable leaves it waiting).
       if self.lock.withLock({ Clock.now() - self.lastHeard > 2_500_000 }) {
+        // The silent link closes once the new one has had time to reach the host, which moves the stream then.
         let old = self.currentLink
-        if self.resume(because: "no answer for 2.5 s") { old.close() }
+        if self.resume(because: "no answer for 2.5 s") {
+          DispatchQueue.global().asyncAfter(deadline: .now() + 3) { old.close() }
+        }
       }
       self.sendMessage(.ping(Clock.now()))
       let now = Clock.now()
