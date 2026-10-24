@@ -59,14 +59,22 @@ public enum MediaPacket {
 
   /// `parity` is the share of parity shards per block (0.2 adds one parity shard per five data shards, at least one).
   public static func packetize(_ frame: EncodedFrame, maxDatagramSize: Int, parity: Double = 0) -> [Data] {
+    packetizeBlocks(frame, maxDatagramSize: maxDatagramSize, parity: parity).flatMap(\.packets)
+  }
+
+  /// The same datagrams by block: each block's data shards (`dataCount` of them) then its parity, so the host can
+  /// resend what a viewer asks for.
+  public static func packetizeBlocks(_ frame: EncodedFrame, maxDatagramSize: Int, parity: Double = 0)
+    -> [(dataCount: Int, packets: [Data])]
+  {
     let payload = [UInt8](body(of: frame))
     let shardSize = max(1, maxDatagramSize - headerSize)
     let shardCount = max(1, (payload.count + shardSize - 1) / shardSize)
     let blocks = layout(shardCount: shardCount)
     precondition(blocks.count <= 255, "frame too large to packetize")
-    var packets: [Data] = []
-    packets.reserveCapacity(shardCount + blocks.count * 2)
+    var out: [(dataCount: Int, packets: [Data])] = []
     for (b, block) in blocks.enumerated() {
+      var packets: [Data] = []
       let data: [[UInt8]] = (block.first..<block.first + block.count).map { shard in
         let start = shard * shardSize
         var piece = Array(payload[min(start, payload.count)..<min(start + shardSize, payload.count)])
@@ -93,8 +101,9 @@ public enum MediaPacket {
         w.bytes(Data(shard))
         packets.append(w.data)
       }
+      out.append((block.count, packets))
     }
-    return packets
+    return out
   }
 
   /// Shards split as evenly as possible into blocks of at most `maxDataShards`.
@@ -168,6 +177,8 @@ public final class FrameAssembler: @unchecked Sendable {
     let firstSeen: UInt64
     var repaired = false
     var completeBlocks = 0
+    var nacks = 0
+    var nackedAt: UInt64 = 0
     init(flags: UInt8, time: UInt64, length: Int, blocks: [Block?], firstSeen: UInt64) {
       self.flags = flags
       self.time = time
@@ -188,6 +199,10 @@ public final class FrameAssembler: @unchecked Sendable {
   public private(set) var lostFrames = 0
   /// Frames that lost shards and were rebuilt from parity.
   public private(set) var repairedFrames = 0
+  /// Frames completed with resent shards.
+  public private(set) var resentFrames = 0
+  /// Frames none of whose shards arrived (a later one did), with when that showed and how often they were asked for.
+  private var missing: [UInt32: (since: UInt64, nacks: Int, nackedAt: UInt64)] = [:]
   /// Shards that arrived, and shards of the blocks seen so far (counting their parity), for loss statistics.
   public private(set) var receivedShards = 0
   public private(set) var expectedShards = 0
@@ -195,8 +210,20 @@ public final class FrameAssembler: @unchecked Sendable {
   public var onFrame: (@Sendable (EncodedFrame) -> Void)?
   /// A frame was lost, or the assembler is still waiting for a recovery point: ask the host for one.
   public var onLoss: (@Sendable () -> Void)?
+  /// Shards to ask the host for again.
+  public var onNack: (@Sendable ([NackEntry]) -> Void)?
 
-  public init(timeout: UInt64 = 100_000) { self.timeout = timeout }
+  /// Frames are given up after `timeout`, or once one `patience` frames ahead arrives: long enough for a resend to
+  /// arrive over Wi-Fi.
+  public let patience: UInt32
+  /// How long to wait for a resend before asking again (once).
+  public let nackRetry: UInt64
+
+  public init(timeout: UInt64 = 150_000, patience: UInt32 = 6, nackRetry: UInt64 = 40_000) {
+    self.timeout = timeout
+    self.patience = patience
+    self.nackRetry = nackRetry
+  }
 
   /// Feeds one datagram. Returns false when it isn't a video packet.
   @discardableResult
@@ -216,6 +243,17 @@ public final class FrameAssembler: @unchecked Sendable {
       lock.unlock()
       return true  // late duplicate of something already shown
     }
+    // Frames skipped entirely between the highest seen and this one.
+    if let previous = highestSeen, isNewer(index, than: previous &+ 1) {
+      var f = previous &+ 1
+      var count = 0
+      while isNewer(index, than: f), count < 16 {
+        if partials[f] == nil, completed[f] == nil, !dropped.contains(f), missing[f] == nil { missing[f] = (now, 0, 0) }
+        f &+= 1
+        count += 1
+      }
+    }
+    let wasMissing = missing.removeValue(forKey: index)
     if highestSeen.map({ isNewer(index, than: $0) }) ?? true { highestSeen = index }
     if completed[index] == nil, !dropped.contains(index) {
       let partial: Partial
@@ -225,6 +263,7 @@ public final class FrameAssembler: @unchecked Sendable {
         partial = Partial(
           flags: flags, time: time, length: Int(length), blocks: Array(repeating: nil, count: Int(blockCount)),
           firstSeen: now)
+        partial.nacks = wasMissing?.nacks ?? 0  // arriving because it was asked for
         partials[index] = partial
       }
       if partial.blocks.count == Int(blockCount) {
@@ -255,25 +294,35 @@ public final class FrameAssembler: @unchecked Sendable {
           if let frame = MediaPacket.frame(from: body, index: index, time: partial.time, flags: partial.flags) {
             completed[index] = (frame, now)
             if partial.repaired { repairedFrames += 1 }
+            if partial.nacks > 0 { resentFrames += 1 }
           }
         }
       }
     }
+    let nacks = collectNacks(arrived: index, now: now)
     let lost = giveUpOnStalled(now: now)
     let delivered = drain()
-    // Frames that complete while waiting for a recovery point are useless; each one repeats the request (the
-    // session rate-limits it), so a lost recovery frame doesn't stall the stream.
+    // Frames that complete while waiting for a recovery point are useless, unless a recovery frame before them is
+    // still arriving (a big refresh waiting on a resend while the small frames after it complete): those follow on
+    // from it. Each useless one repeats the request (the session rate-limits it), so a lost recovery frame doesn't
+    // stall the stream; while one is on its way there is nothing to ask for.
     var waiting = false
     if needsRecovery {
+      let arriving = partials.filter { $0.value.flags & 3 != 0 }.keys.min(by: { isNewer($1, than: $0) })
+      let keeps = { (index: UInt32, frame: EncodedFrame) -> Bool in
+        frame.isRecoveryPoint || arriving.map { self.isNewer(index, than: $0) } ?? false
+      }
       let before = completed.count
-      for (other, entry) in completed where !entry.frame.isRecoveryPoint { drop(other) }
-      completed = completed.filter { $0.value.frame.isRecoveryPoint }
-      waiting = completed.count < before
+      for (other, entry) in completed where !keeps(other, entry.frame) { drop(other) }
+      completed = completed.filter { keeps($0.key, $0.value.frame) }
+      waiting = completed.count < before && arriving == nil
     }
     let lossCallback = lost || waiting ? onLoss : nil
     let frameCallback = onFrame
+    let nackCallback = nacks.isEmpty || needsRecovery ? nil : onNack
     lock.unlock()
 
+    nackCallback?(nacks)
     lossCallback?()
     for f in delivered { frameCallback?(f) }
     return true
@@ -289,11 +338,44 @@ public final class FrameAssembler: @unchecked Sendable {
     }
   }
 
+  /// Shards to ask for again: of frames older than the one that just arrived (pacing sends frames in order, so their
+  /// missing shards aren't coming), and of frames that never showed at all. Each frame is asked for at most twice.
+  private func collectNacks(arrived: UInt32, now: UInt64) -> [NackEntry] {
+    guard onNack != nil else { return [] }
+    var out: [NackEntry] = []
+    for (f, p) in partials where isNewer(arrived, than: f) && p.nacks < 2 && (p.nacks == 0 || now - p.nackedAt > nackRetry) {
+      for (b, block) in p.blocks.enumerated() {
+        guard let block else {
+          out.append(NackEntry(frame: f, block: UInt8(b)))
+          continue
+        }
+        guard block.data == nil else { continue }
+        let need = block.dataCount - block.received
+        let absent = block.shards.indices.filter { block.shards[$0] == nil }.prefix(need)
+        out.append(NackEntry(frame: f, block: UInt8(b), shards: absent.map { UInt8($0) }))
+      }
+      p.nacks += 1
+      p.nackedAt = now
+    }
+    for (f, m) in missing {
+      if let last = lastDelivered, !isNewer(f, than: last) {
+        missing[f] = nil
+      } else if m.nacks < 2, m.nacks == 0 || now - m.nackedAt > nackRetry {
+        out.append(NackEntry(frame: f, block: NackEntry.wholeFrame))
+        missing[f] = (m.since, m.nacks + 1, now)
+      }
+    }
+    return out
+  }
+
   /// Frames that can no longer complete, and gaps that will never fill, are lost.
   private func giveUpOnStalled(now: UInt64) -> Bool {
     var lost = false
     if let highest = highestSeen {
-      for (other, p) in partials where isNewer(highest, than: other &+ 1) || (now > p.firstSeen && now - p.firstSeen > timeout) {
+      for (other, p) in partials where isNewer(highest, than: other &+ patience) || (now > p.firstSeen && now - p.firstSeen > timeout) {
+        remoteLog(
+          "assembler",
+          "gave up on frame \(other) (\(p.blocks.map { b in b.map { "\($0.received)/\($0.dataCount)" } ?? "none" }), \(p.nacks) nacks, highest \(highest), \((now - p.firstSeen) / 1000) ms)")
         partials[other] = nil
         drop(other)
         lost = true
@@ -301,8 +383,14 @@ public final class FrameAssembler: @unchecked Sendable {
       // The frame after the last shown one never arrived at all.
       if !needsRecovery, let last = lastDelivered {
         let next = last &+ 1
-        let waiting = completed[next &+ 1].map { now > $0.at && now - $0.at > timeout } ?? false
-        if partials[next] == nil, completed[next] == nil, isNewer(highest, than: next &+ 1) || waiting {
+        let since = missing[next]?.since ?? completed[next &+ 1]?.at
+        let waiting = since.map { now > $0 && now - $0 > timeout } ?? false
+        if partials[next] == nil, completed[next] == nil, isNewer(highest, than: next &+ patience) || waiting {
+          remoteLog(
+            "assembler",
+            "frame \(next) never came (dropped \(dropped.contains(next)), missing \(missing[next].map { "\($0.nacks) nacks" } ?? "no"), highest \(highest))")
+          missing[next] = nil
+          drop(next)
           lost = true
         }
       }
@@ -358,6 +446,7 @@ public final class FrameAssembler: @unchecked Sendable {
     lastDelivered = nil
     highestSeen = nil
     dropped.removeAll()
+    missing.removeAll()
     needsRecovery = true
     lock.unlock()
   }

@@ -15,7 +15,7 @@ public enum Role: UInt8, Sendable {
 }
 
 public struct Hello: Sendable, Equatable {
-  /// 2: video datagrams with FEC (kind 0x02), LTR acknowledgements, loss reports and link addresses.
+  /// 2: video datagrams with FEC (kind 0x02), LTR acknowledgements, loss reports, link addresses and NACKs.
   public static let protocolVersion: UInt16 = 2
 
   public var version: UInt16
@@ -135,6 +135,21 @@ public struct HostLinks: Sendable, Equatable {
   }
 }
 
+/// Shards the viewer is missing: `block` 255 means every block of the frame (it saw none of it), and no `shards`
+/// means the whole block.
+public struct NackEntry: Sendable, Equatable {
+  public static let wholeFrame: UInt8 = 255
+  public var frame: UInt32
+  public var block: UInt8
+  public var shards: [UInt8]
+
+  public init(frame: UInt32, block: UInt8, shards: [UInt8] = []) {
+    self.frame = frame
+    self.block = block
+    self.shards = shards
+  }
+}
+
 public enum ControlMessage: Sendable, Equatable {
   case hello(Hello)
   case pairing(PairingState)
@@ -150,6 +165,9 @@ public enum ControlMessage: Sendable, Equatable {
   /// The host's addresses on wired links (link-local IPv6, such as the USB link to an iPad), for a viewer that is
   /// connected over Wi-Fi to move to the cable.
   case links(HostLinks)
+  /// Resend these shards: a frame that lost more than its parity can still arrive in a round trip, instead of
+  /// costing a recovery frame.
+  case nack([NackEntry])
   case input(InputEvent)
   case ping(UInt64)
   case pong(UInt64)
@@ -224,7 +242,7 @@ public struct WireReader {
 
 extension ControlMessage {
   enum Tag: UInt8 {
-    case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links
+    case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links, nack
   }
 
   public func encoded() -> Data {
@@ -266,6 +284,15 @@ extension ControlMessage {
       w.u16(report.lostFrames)
       w.u16(report.roundTripMs)
       w.u16(report.queueDelayMs)
+    case .nack(let entries):
+      w.u8(Tag.nack.rawValue)
+      w.u8(UInt8(min(entries.count, 255)))
+      for e in entries.prefix(255) {
+        w.u32(e.frame)
+        w.u8(e.block)
+        w.u8(UInt8(min(e.shards.count, 255)))
+        for s in e.shards.prefix(255) { w.u8(s) }
+      }
     case .links(let links):
       w.u8(Tag.links.rawValue)
       w.u16(links.port)
@@ -319,6 +346,16 @@ extension ControlMessage {
         LossReport(
           expectedShards: try r.u32(), receivedShards: try r.u32(), repairedFrames: try r.u16(), lostFrames: try r.u16(),
           roundTripMs: try r.u16(), queueDelayMs: try r.u16()))
+    case .nack:
+      var entries: [NackEntry] = []
+      for _ in 0..<Int(try r.u8()) {
+        let frame = try r.u32()
+        let block = try r.u8()
+        var shards: [UInt8] = []
+        for _ in 0..<Int(try r.u8()) { shards.append(try r.u8()) }
+        entries.append(NackEntry(frame: frame, block: block, shards: shards))
+      }
+      self = .nack(entries)
     case .links:
       let port = try r.u16()
       let count = Int(try r.u8())

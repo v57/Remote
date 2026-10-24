@@ -12,6 +12,7 @@ import Testing
       .streamStarted(StreamInfo(codec: .hevc, width: 2560, height: 1600, fps: 60, bitrate: 20_000_000)),
       .requestKeyframe,
       .ackLTR(0xDEAD_BEEF),
+      .nack([NackEntry(frame: 7, block: 0, shards: [1, 4]), NackEntry(frame: 8, block: NackEntry.wholeFrame)]),
       .lossReport(LossReport(expectedShards: 2400, receivedShards: 2310, repairedFrames: 12, lostFrames: 1, roundTripMs: 23, queueDelayMs: 7)),
       .links(HostLinks(port: 47_990, addresses: ["fe80::4c0:5295:f203:29b7", "fe80::1"])),
       .input(.pointerMove(x: 0.25, y: 0.75)),
@@ -92,14 +93,14 @@ import Testing
     f1.remove(at: 1)
     for p in f1 { a.receive(p, now: 1) }
     for p in MediaPacket.packetize(frame(2, key: false, size: 3000), maxDatagramSize: 1200) { a.receive(p, now: 2) }
-    // Frame 3 arriving gives up on frame 1; frames 2 and 3 can't be decoded without it.
-    for p in MediaPacket.packetize(frame(3, key: false, size: 3000), maxDatagramSize: 1200) { a.receive(p, now: 3) }
+    // Frame 1 is given up once its time is out; frames 2 and 3 can't be decoded without it.
+    for p in MediaPacket.packetize(frame(3, key: false, size: 3000), maxDatagramSize: 1200) { a.receive(p, now: 200_000) }
     // One frame lost; every frame that completes while waiting repeats the keyframe request.
     #expect(a.lostFrames == 1)
     #expect(sink.losses >= 1)
     #expect(sink.frames.map(\.index) == [0])
     let f4 = frame(4, key: true, size: 3000)
-    for p in MediaPacket.packetize(f4, maxDatagramSize: 1200) { a.receive(p, now: 4) }
+    for p in MediaPacket.packetize(f4, maxDatagramSize: 1200) { a.receive(p, now: 200_001) }
     #expect(sink.frames.map(\.index) == [0, 4])
   }
 
@@ -110,7 +111,7 @@ import Testing
     f1.removeLast()
     for p in f1 { a.receive(p, now: 10) }
     for p in MediaPacket.packetize(frame(2, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 200_000) }
-    #expect(sink.losses == 1)
+    #expect(sink.losses >= 1)
   }
 
   @Test func ignoresDuplicates() {
@@ -176,14 +177,14 @@ import Testing
     lost.removeFirst()
     for p in lost { a.receive(p, now: 1) }
     for i in 2...3 as ClosedRange<UInt32> {
-      for p in MediaPacket.packetize(t.frame(i, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 2) }
+      for p in MediaPacket.packetize(t.frame(i, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 200_000) }
     }
     #expect(a.lostFrames == 1)
     var refresh = t.frame(4, key: false, size: 500)
     refresh.isRefresh = true
     refresh.ltrToken = 9
-    for p in MediaPacket.packetize(refresh, maxDatagramSize: 1200) { a.receive(p, now: 3) }
-    for p in MediaPacket.packetize(t.frame(5, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 4) }
+    for p in MediaPacket.packetize(refresh, maxDatagramSize: 1200) { a.receive(p, now: 200_001) }
+    for p in MediaPacket.packetize(t.frame(5, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 200_002) }
     #expect(sink.frames.map(\.index) == [0, 4, 5])
     #expect(sink.frames[1].ltrToken == 9 && sink.frames[1].isRefresh)
   }
@@ -196,5 +197,69 @@ import Testing
     let perBlock = Double(DispatchTime.now().uptimeNanoseconds - start) / 20 / 1_000_000
     print("parity per 64-shard block: \(perBlock) ms")
     #expect(perBlock < 5)
+  }
+}
+
+@Suite struct NackTests {
+  final class Nacks: @unchecked Sendable {
+    var entries: [NackEntry] = []
+  }
+
+  @Test func asksForMissingShardsAndCompletesWithTheResend() {
+    let (a, sink) = FrameAssemblerTests().assembler()
+    let nacks = Nacks()
+    a.onNack = { nacks.entries += $0 }
+    let t = FrameAssemblerTests()
+    for p in MediaPacket.packetize(t.frame(0, key: true, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 0) }
+    let f1 = MediaPacket.packetizeBlocks(t.frame(1, key: false, size: 5000), maxDatagramSize: 1200)[0]
+    // Five data shards, no parity; two lost.
+    for (i, p) in f1.packets.enumerated() where i != 1 && i != 3 { a.receive(p, now: 1) }
+    for p in MediaPacket.packetize(t.frame(2, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 2) }
+    #expect(nacks.entries == [NackEntry(frame: 1, block: 0, shards: [1, 3])])
+    a.receive(f1.packets[1], now: 3)
+    a.receive(f1.packets[3], now: 4)
+    #expect(sink.frames.map(\.index) == [0, 1, 2])
+    #expect(a.lostFrames == 0 && a.resentFrames == 1)
+  }
+
+  @Test func asksForFramesThatNeverArrived() {
+    let (a, sink) = FrameAssemblerTests().assembler()
+    let nacks = Nacks()
+    a.onNack = { nacks.entries += $0 }
+    let t = FrameAssemblerTests()
+    for p in MediaPacket.packetize(t.frame(0, key: true, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 0) }
+    let f1 = MediaPacket.packetize(t.frame(1, key: false, size: 100), maxDatagramSize: 1200)
+    for p in MediaPacket.packetize(t.frame(2, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 2) }
+    #expect(nacks.entries == [NackEntry(frame: 1, block: NackEntry.wholeFrame)])
+    // Asked again once after the retry interval, then no more.
+    for p in MediaPacket.packetize(t.frame(3, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 50_000) }
+    for p in MediaPacket.packetize(t.frame(4, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 100_000) }
+    #expect(nacks.entries.count == 2)
+    for p in f1 { a.receive(p, now: 100_001) }
+    #expect(sink.frames.map(\.index) == [0, 1, 2, 3, 4])
+    #expect(a.lostFrames == 0 && a.resentFrames == 1)
+  }
+}
+
+@Suite struct RecoveryTests {
+  @Test func framesAfterARefreshStillArrivingAreKept() {
+    let (a, sink) = FrameAssemblerTests().assembler()
+    let t = FrameAssemblerTests()
+    for p in MediaPacket.packetize(t.frame(0, key: true, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 0) }
+    // Frame 1 loses a shard and times out; the host answers with refresh frame 2, which loses a shard and waits on
+    // a resend.
+    for p in MediaPacket.packetize(t.frame(1, key: false, size: 3000), maxDatagramSize: 1200).dropFirst() { a.receive(p, now: 1) }
+    var refresh = t.frame(2, key: false, size: 5000)
+    refresh.isRefresh = true
+    let r = MediaPacket.packetize(refresh, maxDatagramSize: 1200)
+    for (i, p) in r.enumerated() where i != 2 { a.receive(p, now: 200_000) }
+    #expect(a.lostFrames == 1)
+    // Frames 3 and 4 complete before the refresh does.
+    for i in 3...4 as ClosedRange<UInt32> {
+      for p in MediaPacket.packetize(t.frame(i, key: false, size: 100), maxDatagramSize: 1200) { a.receive(p, now: 200_010) }
+    }
+    a.receive(r[2], now: 200_020)
+    #expect(sink.frames.map(\.index) == [0, 2, 3, 4])
+    #expect(a.lostFrames == 1)
   }
 }
