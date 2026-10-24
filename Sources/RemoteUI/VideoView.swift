@@ -21,7 +21,8 @@ public enum TouchMode: String, Sendable, CaseIterable {
   /// scroll.
   case touch
   /// The screen is a trackpad with its own cursor, as on a Mac: one finger moves the cursor, a tap clicks, a
-  /// two-finger tap right-clicks, two fingers scroll, tap-then-drag or three fingers drag.
+  /// two-finger tap right-clicks, two fingers scroll, tap-then-drag or three fingers drag. No pinch zoom (Fit and
+  /// the zoom stay as they were).
   case trackpad
 }
 
@@ -203,7 +204,7 @@ extension RemoteVideoView: UIViewRepresentable {
   }
 }
 
-/// Fingers follow the touch mode (Ideas/Remote Input.md); a pinch always zooms the picture. A real trackpad or
+/// Fingers follow the touch mode (Ideas/Remote Input.md); in touch mode a pinch zooms the picture. A real trackpad or
 /// mouse moves the host's pointer to where it points, clicks with either button and scrolls; a hardware keyboard
 /// sends key positions; the on-screen keyboard sends text.
 final class VideoInputView: UIView {
@@ -216,6 +217,10 @@ final class VideoInputView: UIView {
     didSet {
       guard mode != oldValue else { return }
       if mode == .trackpad { cursor = centerOfView() }
+      // Pinching to zoom is a touch-mode gesture: on the trackpad it fought with two-finger scrolling.
+      pinch.isEnabled = mode == .touch
+      pinching = false
+      lastPinch = nil
       placeCursor()
     }
   }
@@ -228,6 +233,7 @@ final class VideoInputView: UIView {
   /// trackpad drag is holding the button.
   private var lastTap: Date = .distantPast
   private var trackpadDragging = false
+  private let pinch = UIPinchGestureRecognizer()
 
   init(presenter: FramePresenter) {
     self.presenter = presenter
@@ -269,7 +275,7 @@ final class VideoInputView: UIView {
     scroll.minimumNumberOfTouches = 2
     scroll.maximumNumberOfTouches = 2
     scroll.allowedScrollTypesMask = .all
-    let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+    pinch.addTarget(self, action: #selector(pinched(_:)))
     for g in [fingerTap, fingerTwoTap, fingerPan, fingerThreePan, pointerClick, secondaryClick, pointerDrag, hover, scroll, pinch]
       as [UIGestureRecognizer]
     {
