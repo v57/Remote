@@ -228,7 +228,12 @@ public final class RemoteViewer: @unchecked Sendable {
     case .pairing(.denied):
       set(.closed(reason: "The host declined this device."))
     case .streamStarted(let info):
-      assembler.reset()
+      // A new size in the same stream (the host stepping its resolution with the bitrate) carries on: its keyframe
+      // brings the new parameter sets, and may already be here. Anything else starts over.
+      let resized = lock.withLock { () -> Bool in
+        if case .streaming(let current) = state { current.codec == info.codec } else { false }
+      }
+      if !resized { assembler.reset() }
       set(.streaming(info))
     case .pong(let sent):
       let rtt = Double(Clock.now() - sent) / 1000
