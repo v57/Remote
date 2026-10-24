@@ -145,7 +145,24 @@ final class VideoInputView: NSView {
     send(
       .scroll(
         dx: Float(event.scrollingDeltaX), dy: Float(event.scrollingDeltaY),
-        continuous: event.hasPreciseScrollingDeltas))
+        continuous: event.hasPreciseScrollingDeltas, phase: Self.phase(event)))
+  }
+
+  /// The trackpad's own gesture and momentum phases, so the host's apps glide and bounce as they do here.
+  static func phase(_ event: NSEvent) -> RemoteCore.ScrollPhase {
+    switch event.momentumPhase {
+    case .began: return .momentumBegan
+    case .changed: return .momentum
+    case .ended, .cancelled: return .momentumEnded
+    default: break
+    }
+    switch event.phase {
+    case .began, .mayBegin: return .began
+    case .changed, .stationary: return .changed
+    case .ended: return .ended
+    case .cancelled: return .cancelled
+    default: return .none
+    }
   }
 
   override func keyDown(with event: NSEvent) { key(event, down: true) }
@@ -476,13 +493,67 @@ final class VideoInputView: UIView {
     }
   }
 
+  /// Two-finger scrolling as a trackpad gesture (began, changed, ended), then a glide that slows down as a Mac
+  /// trackpad's does, until it stops or fingers touch again.
   @objc private func scrolled(_ g: UIPanGestureRecognizer) {
     let t = g.translation(in: self)
-    if g.state == .began { lastScroll = .zero }
-    let dx = t.x - lastScroll.x
-    let dy = t.y - lastScroll.y
-    lastScroll = t
-    if g.state == .changed, !pinching { send(.scroll(dx: Float(dx), dy: Float(dy), continuous: true)) }
+    switch g.state {
+    case .began:
+      stopMomentum()
+      lastScroll = t
+      send(.scroll(dx: 0, dy: 0, continuous: true, phase: .began))
+    case .changed:
+      let dx = t.x - lastScroll.x
+      let dy = t.y - lastScroll.y
+      lastScroll = t
+      if !pinching { send(.scroll(dx: Float(dx), dy: Float(dy), continuous: true, phase: .changed)) }
+    case .ended:
+      send(.scroll(dx: 0, dy: 0, continuous: true, phase: .ended))
+      if !pinching { startMomentum(g.velocity(in: self)) }
+    case .cancelled, .failed:
+      send(.scroll(dx: 0, dy: 0, continuous: true, phase: .cancelled))
+    default:
+      break
+    }
+  }
+
+  // MARK: Momentum
+
+  private var momentum: (link: CADisplayLink, velocity: CGPoint, started: Bool)?
+
+  private func startMomentum(_ velocity: CGPoint) {
+    guard hypot(velocity.x, velocity.y) > 60 else { return }
+    let link = CADisplayLink(target: self, selector: #selector(glide(_:)))
+    link.add(to: .main, forMode: .common)
+    momentum = (link, velocity, false)
+  }
+
+  /// Slows by UIScrollView's normal rate (0.998 a millisecond) and stops below 20 points a second.
+  @objc private func glide(_ link: CADisplayLink) {
+    guard var m = momentum else { return link.invalidate() }
+    let dt = link.targetTimestamp - link.timestamp
+    let decay = pow(0.998, dt * 1000)
+    m.velocity = CGPoint(x: m.velocity.x * decay, y: m.velocity.y * decay)
+    guard hypot(m.velocity.x, m.velocity.y) > 20 else { return stopMomentum() }
+    send(
+      .scroll(
+        dx: Float(m.velocity.x * dt), dy: Float(m.velocity.y * dt), continuous: true,
+        phase: m.started ? .momentum : .momentumBegan))
+    m.started = true
+    momentum = m
+  }
+
+  /// Ends a glide (it ran out, or fingers came down).
+  private func stopMomentum() {
+    guard let m = momentum else { return }
+    m.link.invalidate()
+    momentum = nil
+    if m.started { send(.scroll(dx: 0, dy: 0, continuous: true, phase: .momentumEnded)) }
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    stopMomentum()
+    super.touchesBegan(touches, with: event)
   }
 
   @objc private func hovered(_ g: UIHoverGestureRecognizer) {

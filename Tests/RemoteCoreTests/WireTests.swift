@@ -32,6 +32,7 @@ import Testing
       .input(.pointerMove(x: 0.25, y: 0.75)),
       .input(.pointerButton(.right, down: true, x: 0.5, y: 0.5, clicks: 2)),
       .input(.scroll(dx: -3.5, dy: 12, continuous: true)),
+      .input(.scroll(dx: 0.25, dy: -7.5, continuous: true, phase: .momentum)),
       .input(.key(usage: 0x04, down: true, modifiers: [.command, .shift])),
       .input(.text("héllo 🌍")),
       .ping(123_456_789),

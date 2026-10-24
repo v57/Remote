@@ -66,12 +66,12 @@ public final class DisplayInjector: InputInjector, @unchecked Sendable {
       let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: cgButton(button))
       e?.setIntegerValueField(.mouseEventClickState, value: Int64(max(clicks, 1)))
       post(e)
-    case .scroll(let dx, let dy, let continuous):
+    case .scroll(let dx, let dy, let continuous, let phase):
       let e = CGEvent(
         scrollWheelEvent2Source: source, units: continuous ? .pixel : .line, wheelCount: 2,
         wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)
       e?.location = lastPoint
-      if continuous { e?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
+      if continuous, let e { Self.describe(e, dx: dx, dy: dy, phase: phase) }
       post(e)
     case .key(let usage, let down, let mods):
       guard let key = KeyCodes.macVirtualKeyByUsage[usage] else { return }
@@ -116,6 +116,30 @@ public final class DisplayInjector: InputInjector, @unchecked Sendable {
     case .right: .right
     case .middle: .center
     }
+  }
+
+  /// A trackpad scroll's fine-grained deltas (a fraction of a point still moves the page; the wheel fields round it
+  /// away) and its place in the gesture or the momentum after it, as the system's own trackpad events carry them.
+  static func describe(_ e: CGEvent, dx: Float, dy: Float, phase: ScrollPhase) {
+    e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+    e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(dy))
+    e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(dx))
+    e.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: Double(dy))
+    e.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: Double(dx))
+    // kCGScrollPhaseBegan 1, Changed 2, Ended 4, Cancelled 8; kCGMomentumScrollPhaseBegin 1, Continue 2, End 3.
+    let (scroll, momentum): (Int64, Int64) =
+      switch phase {
+      case .none: (0, 0)
+      case .began: (1, 0)
+      case .changed: (2, 0)
+      case .ended: (4, 0)
+      case .cancelled: (8, 0)
+      case .momentumBegan: (0, 1)
+      case .momentum: (0, 2)
+      case .momentumEnded: (0, 3)
+      }
+    e.setIntegerValueField(.scrollWheelEventScrollPhase, value: scroll)
+    e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
   }
 
   static func flags(_ m: KeyModifiers) -> CGEventFlags {
@@ -194,14 +218,14 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
         case (.middle, false): .otherMouseUp
         }
       postMouse(type, at: p, button: button, clicks: max(clicks, 1), pid: pid, window: target, subtype: 3)
-    case .scroll(let dx, let dy, let continuous):
+    case .scroll(let dx, let dy, let continuous, let phase):
       guard
         let e = CGEvent(
           scrollWheelEvent2Source: source, units: continuous ? .pixel : .line, wheelCount: 2,
           wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)
       else { return }
       e.location = lastPoint
-      if continuous { e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
+      if continuous { DisplayInjector.describe(e, dx: dx, dy: dy, phase: phase) }
       let window = target ?? fallbackTarget(geometry)
       RMPStampMouseEvent(e, pid, window?.id ?? 0, local(lastPoint, in: window), clickGroup, 0)
       RMPPostMouseEventToPid(pid, e)

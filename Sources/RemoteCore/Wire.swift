@@ -141,8 +141,9 @@ public enum InputEvent: Sendable, Equatable {
   /// Normalized to the streamed surface, 0...1.
   case pointerMove(x: Float, y: Float)
   case pointerButton(MouseButton, down: Bool, x: Float, y: Float, clicks: UInt8)
-  /// Points, with the sign of a macOS scroll event: positive y moves the content down.
-  case scroll(dx: Float, dy: Float, continuous: Bool)
+  /// Points, with the sign of a macOS scroll event: positive y moves the content down. `phase` places it in a
+  /// trackpad gesture (fingers down, moving, lifted) or the momentum after it, which apps use to glide and bounce.
+  case scroll(dx: Float, dy: Float, continuous: Bool, phase: ScrollPhase = .none)
   /// A USB HID keyboard usage (page 7), so keys mean positions, not characters.
   case key(usage: UInt16, down: Bool, modifiers: KeyModifiers)
   /// Committed text (soft keyboards, input methods).
@@ -206,6 +207,15 @@ public struct NackEntry: Sendable, Equatable {
     self.block = block
     self.shards = shards
   }
+}
+
+/// Where a scroll event sits in a trackpad gesture.
+public enum ScrollPhase: UInt8, Sendable {
+  /// A mouse wheel, or a source that doesn't say.
+  case none = 0
+  case began, changed, ended, cancelled
+  /// The glide after the fingers lift.
+  case momentumBegan, momentum, momentumEnded
 }
 
 public enum ControlMessage: Sendable, Equatable {
@@ -503,8 +513,8 @@ extension InputEvent {
       w.u8(1); w.f32(x); w.f32(y)
     case .pointerButton(let b, let down, let x, let y, let clicks):
       w.u8(2); w.u8(b.rawValue); w.bool(down); w.f32(x); w.f32(y); w.u8(clicks)
-    case .scroll(let dx, let dy, let continuous):
-      w.u8(3); w.f32(dx); w.f32(dy); w.bool(continuous)
+    case .scroll(let dx, let dy, let continuous, let phase):
+      w.u8(3); w.f32(dx); w.f32(dy); w.bool(continuous); w.u8(phase.rawValue)
     case .key(let usage, let down, let modifiers):
       w.u8(4); w.u16(usage); w.bool(down); w.u8(modifiers.rawValue)
     case .text(let s):
@@ -518,7 +528,10 @@ extension InputEvent {
     case 2:
       guard let b = MouseButton(rawValue: try r.u8()) else { throw WireError.invalidValue }
       self = .pointerButton(b, down: try r.bool(), x: try r.f32(), y: try r.f32(), clicks: try r.u8())
-    case 3: self = .scroll(dx: try r.f32(), dy: try r.f32(), continuous: try r.bool())
+    case 3:
+      let (dx, dy, continuous) = (try r.f32(), try r.f32(), try r.bool())
+      let phase = r.remaining > 0 ? ScrollPhase(rawValue: try r.u8()) ?? .none : .none
+      self = .scroll(dx: dx, dy: dy, continuous: continuous, phase: phase)
     case 4: self = .key(usage: try r.u16(), down: try r.bool(), modifiers: KeyModifiers(rawValue: try r.u8()))
     case 5: self = .text(try r.string())
     default: throw WireError.invalidValue
