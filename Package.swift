@@ -80,20 +80,25 @@ products += [
   .executable(name: "RemoteViewerWindows", targets: ["RemoteViewerWindows"]),
 ]
 #elseif os(Linux)
-// The Linux host: msquic (Microsoft's libmsquic package, loaded at run time) for QUIC the Apple viewers speak, x264,
-// and an X11 desktop (XGetImage/MIT-SHM capture, XTest input). apt: libmsquic libx264-dev libxtst-dev libxext-dev
-// libssl-dev.
+// The Linux host and viewer: msquic (Microsoft's libmsquic package, loaded at run time) for QUIC the Apple side speaks,
+// x264 and libavcodec, and an X11 desktop (XGetImage/MIT-SHM capture, XTest input, a plain window for the viewer).
+// apt: libmsquic libx264-dev libavcodec-dev libswscale-dev libxtst-dev libxext-dev libssl-dev.
 targets += [
   .target(
     name: "CRemoteLinux", exclude: ["msquic"],
     linkerSettings: [
-      .linkedLibrary("x264"), .linkedLibrary("X11"), .linkedLibrary("Xext"), .linkedLibrary("Xtst"),
-      .linkedLibrary("crypto"), .linkedLibrary("dl"),
+      .linkedLibrary("x264"), .linkedLibrary("avcodec"), .linkedLibrary("avutil"), .linkedLibrary("swscale"),
+      .linkedLibrary("X11"), .linkedLibrary("Xext"), .linkedLibrary("Xtst"), .linkedLibrary("crypto"),
+      .linkedLibrary("dl"),
     ]),
   .target(name: "RemoteLinux", dependencies: ["RemoteKit", "CRemoteLinux"], swiftSettings: library),
   .executableTarget(name: "RemoteHostLinux", dependencies: ["RemoteLinux"], swiftSettings: library),
+  .executableTarget(name: "RemoteViewerLinux", dependencies: ["RemoteLinux"], swiftSettings: library),
 ]
-products += [.executable(name: "RemoteHostLinux", targets: ["RemoteHostLinux"])]
+products += [
+  .executable(name: "RemoteHostLinux", targets: ["RemoteHostLinux"]),
+  .executable(name: "RemoteViewerLinux", targets: ["RemoteViewerLinux"]),
+]
 #else
 targets += [
   .target(

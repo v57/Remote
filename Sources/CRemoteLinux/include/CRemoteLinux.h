@@ -112,6 +112,55 @@ void rl_key(RLDisplay *display, uint32_t keysym, int32_t down);
 void rl_type_character(RLDisplay *display, uint32_t codepoint);
 void rl_flush(RLDisplay *display);
 
+// MARK: Video decoding (libavcodec), for the viewer
+
+typedef struct RLDecoder RLDecoder;
+/// A decoded picture as top-down BGRA, `width * 4` bytes a row, valid during the call.
+typedef void (*RLDecodedFn)(void *context, const uint8_t *bgra, int32_t width, int32_t height, int64_t time);
+/// An H.264 decoder, or HEVC when `hevc` is 1.
+RLDecoder *rl_decoder_create(int32_t hevc, int32_t *status);
+/// One access unit in Annex B; pictures come out through `decoded` before it returns.
+int32_t rl_decoder_decode(RLDecoder *decoder, const uint8_t *annexB, size_t length, int64_t time, RLDecodedFn decoded,
+                          void *context);
+void rl_decoder_flush(RLDecoder *decoder);
+void rl_decoder_destroy(RLDecoder *decoder);
+
+// MARK: Viewer window (X11)
+
+typedef struct RLViewer RLViewer;
+
+typedef enum RLViewerEventType {
+  RLViewerEventMove = 1,
+  RLViewerEventButton,
+  RLViewerEventKey,
+  RLViewerEventFocusLost,
+  RLViewerEventClose,
+} RLViewerEventType;
+
+typedef struct RLViewerEvent {
+  RLViewerEventType type;
+  /// The pointer, 0...1 of the picture.
+  float x, y;
+  /// X button: 1 left, 2 middle, 3 right, 4–7 wheel.
+  int32_t button;
+  int32_t down;
+  /// The key's unshifted keysym.
+  uint32_t keysym;
+  /// Held modifiers: 1 Shift, 2 Control, 4 Alt, 8 Super, 16 Caps Lock.
+  int32_t modifiers;
+  /// What a key press types (UTF-8), if anything.
+  char text[32];
+} RLViewerEvent;
+
+/// Opens a window on $DISPLAY.
+RLViewer *rl_viewer_open(const char *title, int32_t width, int32_t height);
+void rl_viewer_set_title(RLViewer *viewer, const char *title);
+/// Shows a picture (top-down BGRA, `width * 4` bytes a row); copies it. Any thread.
+void rl_viewer_present(RLViewer *viewer, const uint8_t *bgra, int32_t width, int32_t height);
+/// Waits for the next input event, drawing pictures and handling resizes meanwhile. Returns 1.
+int32_t rl_viewer_next_event(RLViewer *viewer, RLViewerEvent *event);
+void rl_viewer_close(RLViewer *viewer);
+
 // MARK: Pixels
 
 /// BGRA (top-down, `stride` bytes a row) of `sourceWidth`×`sourceHeight` → NV12 of `width`×`height` (even, scaled
