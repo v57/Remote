@@ -117,7 +117,7 @@ targets += [
     path: "Remote", swiftSettings: ui),
 ]
 products += [.library(name: "RemoteUI", targets: ["RemoteUI"]), .executable(name: "Remote", targets: ["RemoteApp"])]
-dependencies += [v57("Component"), v57("SwiftUI")]
+dependencies += [v57("Component"), v57("SwiftUI"), v57("Platform")]
 #else
 targets += [
   .target(
@@ -142,7 +142,15 @@ targets += [
 products += [
   .library(name: "RemoteUI", targets: ["RemoteUI"]), .executable(name: "remote-cli", targets: ["RemoteCLI"]),
 ]
-dependencies += [v57("Component")]
+dependencies += [v57("Component"), v57("Platform")]
+#endif
+
+#if !os(Windows)
+// Bonjour browsing (and advertising on Linux) through Platform's PlatformDiscovery: dns_sd on Apple platforms, the
+// avahi-daemon on Linux (`apt install libavahi-client-dev`).
+for target in targets where target.name == "RemoteTransport" {
+  target.dependencies.append(.product(name: "PlatformDiscovery", package: "Platform"))
+}
 #endif
 
 let package = Package(

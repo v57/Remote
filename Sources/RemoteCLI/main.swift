@@ -4,6 +4,7 @@
 //
 //   remote-cli <host:port> [options] [command ...]      each argument is one command
 //   remote-cli <host:port> [options] --script <file>    one command per line, `#` comments, `-` reads stdin
+//   remote-cli --browse [seconds]                       lists the hosts on the local network (Bonjour)
 //
 // `remote-cli --help` lists the commands.
 #if os(macOS)
@@ -20,6 +21,9 @@ import UniformTypeIdentifiers
 let usage = """
   usage: remote-cli <host:port> [options] [command ...]
          remote-cli <host:port> [options] --script <file|->
+         remote-cli --browse [seconds]   the hosts on the local network, as the app lists them (default 5 s)
+
+  <host:port> can be bonjour:<name>, a host --browse found, connected to by its Bonjour service as the app does.
 
   options:
     --script <file>     commands from a file (one per line, # comments; - reads stdin), after any given as arguments
@@ -658,6 +662,11 @@ struct Options {
 
 /// `host:port`, `[v6]:port` or a bare IPv6 address with a port after its last colon.
 func parseEndpoint(_ s: String) throws(Failure) -> NWEndpoint {
+  if s.hasPrefix("bonjour:") {
+    let name = String(s.dropFirst("bonjour:".count))
+    guard !name.isEmpty else { throw Failure("expected bonjour:<name>, got \(s)", code: 2) }
+    return .service(name: name, type: QUICTransport.bonjourType, domain: "local", interface: nil)
+  }
   var host: Substring
   var port: Substring
   if s.hasPrefix("["), let close = s.firstIndex(of: "]") {
@@ -774,6 +783,31 @@ func buildID() -> String {
 }
 
 setvbuf(stdout, nil, _IOLBF, 0)
+if CommandLine.arguments.dropFirst().first == "--browse" {
+  // The app's HostBrowser: print each host as it appears, then the list once the time is up.
+  let seconds = CommandLine.arguments.dropFirst(2).first.flatMap(Double.init) ?? 5
+  let browser = HostBrowser()
+  final class Seen: @unchecked Sendable {
+    let lock = NSLock()
+    var names: [String] = []
+  }
+  let seen = Seen()
+  browser.start { hosts in
+    for host in hosts {
+      let isNew = seen.lock.withLock { () -> Bool in
+        guard !seen.names.contains(host.name) else { return false }
+        seen.names.append(host.name)
+        return true
+      }
+      if isNew { say("found \(host.name) (\(host.endpoint))") }
+    }
+  }
+  Thread.sleep(forTimeInterval: seconds)
+  browser.stop()
+  let names = seen.lock.withLock { seen.names }
+  say(names.isEmpty ? "no hosts" : "hosts: " + names.joined(separator: ", "))
+  exit(0)
+}
 let options: Options
 do throws(Failure) {
   options = try parseOptions(Array(CommandLine.arguments.dropFirst()))

@@ -4,6 +4,7 @@ import Observation
 import RemoteCore
 import RemoteKit
 import RemoteLinux
+import RemoteTransport
 
 /// The Linux side of the app's platform: msquic for QUIC, the identity and approvals in ~/.local/share/v57/Remote
 /// (shared with RemoteHostLinux and RemoteViewerLinux), libavcodec for the picture.
@@ -75,16 +76,18 @@ public final class HostController {
   public var approvesEveryone = false
   /// The highest bitrate to stream at, bits per second (nil: 8 Mbps).
   public var bitrate: Int?
-  // Settings the Mac's host has; they change nothing here (no virtual display, Bonjour or background input).
+  /// Advertise on the local network (DNS-SD through the avahi-daemon), so viewers list this machine.
+  public var advertises = true
+  // Settings the Mac's host has; they change nothing here (no virtual display or background input).
   public var usesVirtualDisplay = false
   public var stressPattern = false
-  public var advertises = false
   public var loopbackOnly = false
   public var scalesResolution = false
   public var controlsLikeLocalMouse = true
 
   private var host: RemoteHost?
   private var listener: LinuxQUICListener?
+  private let advertiser = HostAdvertiser()
   private let trust = LinuxRemote.trustedViewers
 
   public init() {
@@ -148,6 +151,7 @@ public final class HostController {
       self.listener = listener
       port = listenPort
       isSharing = true
+      if advertises { advertiser.start(name: Device.name, port: listenPort) }
     } catch {
       self.error = "Couldn't start sharing: \(error)"
     }
@@ -156,6 +160,7 @@ public final class HostController {
   public func stop() {
     host?.disconnect()
     listener?.stop()
+    advertiser.stop()
     host = nil
     listener = nil
     isSharing = false

@@ -1,6 +1,7 @@
 #if canImport(Network) && canImport(Darwin)
 import Foundation
 import Network
+import PlatformDiscovery
 
 /// A host found over Bonjour, or typed in by address.
 public struct DiscoveredHost: Identifiable, Hashable, @unchecked Sendable {
@@ -23,43 +24,46 @@ public struct DiscoveredHost: Identifiable, Hashable, @unchecked Sendable {
   public func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-/// Lists Remote hosts on the local network.
+/// Lists Remote hosts on the local network (PlatformDiscovery's DNS-SD browser, peer-to-peer links included); each
+/// is a Bonjour service endpoint, which Network.framework resolves when connecting.
 public final class HostBrowser: @unchecked Sendable {
-  private var browser: NWBrowser?
-  private let queue = DispatchQueue(label: "dev.v57.remote.browser")
+  private var browser: ServiceBrowser?
 
   public init() {}
 
   public func start(onChange: @escaping @Sendable ([DiscoveredHost]) -> Void) {
-    let parameters = NWParameters()
-    parameters.includePeerToPeer = true
-    let browser = NWBrowser(for: .bonjour(type: QUICTransport.bonjourType, domain: nil), using: parameters)
-    browser.browseResultsChangedHandler = { results, _ in
-      let hosts = results.compactMap { result -> DiscoveredHost? in
-        guard case .service(let name, _, _, _) = result.endpoint else { return nil }
-        return DiscoveredHost(name: name, endpoint: result.endpoint)
-      }
-      onChange(hosts.sorted { $0.name < $1.name })
+    let browser = ServiceBrowser(type: QUICTransport.bonjourType)
+    browser.includesPeerToPeer = true
+    browser.start { services in
+      onChange(
+        services.map { service in
+          DiscoveredHost(
+            name: service.name,
+            endpoint: .service(name: service.name, type: service.type, domain: service.domain, interface: nil))
+        })
     }
     self.browser = browser
-    browser.start(queue: queue)
   }
 
   public func stop() {
-    browser?.cancel()
+    browser?.stop()
     browser = nil
   }
 }
 #else
 import Foundation
+#if canImport(PlatformDiscovery)
+import PlatformDiscovery
+#endif
 
 // Off Apple platforms (Linux) the Network stand-in some packages bring would make `canImport(Network)` true above;
-// Network.framework's QUIC and Bonjour are Apple's, so hosts there are typed in by address.
+// Network.framework's QUIC is Apple's, so hosts here are host names or addresses and ports.
 
-/// A host typed in by address.
+/// A host found on the local network, or typed in by address.
 public struct DiscoveredHost: Identifiable, Hashable, Sendable {
   public var id: String
   public var name: String
+  /// What to connect to: the host's address (IPv4 first) or name.
   public var hostName: String
   public var port: UInt16
 
@@ -69,10 +73,62 @@ public struct DiscoveredHost: Identifiable, Hashable, Sendable {
   }
 }
 
-/// Finds no hosts: there is no Bonjour browser here yet.
+/// The DNS-SD service type Remote hosts advertise (QUICTransport.bonjourType on Apple platforms).
+public let remoteServiceType = "_v57remote._udp"
+
+#if canImport(PlatformDiscovery)
+/// Lists Remote hosts on the local network (PlatformDiscovery's browser: the avahi-daemon on Linux), the Macs, PCs and
+/// Linux machines sharing alike.
+public final class HostBrowser: @unchecked Sendable {
+  private var browser: ServiceBrowser?
+
+  public init() {}
+
+  public func start(onChange: @escaping @Sendable ([DiscoveredHost]) -> Void) {
+    let browser = ServiceBrowser(type: remoteServiceType)
+    browser.start { services in
+      onChange(
+        services.map { service in
+          DiscoveredHost(
+            id: service.id, name: service.name, hostName: service.addresses.first ?? service.hostName,
+            port: service.port)
+        })
+    }
+    self.browser = browser
+  }
+
+  public func stop() {
+    browser?.stop()
+    browser = nil
+  }
+}
+
+/// Advertises this machine's host on the local network, so viewers list it (Apple hosts advertise with their
+/// listener instead).
+public final class HostAdvertiser: @unchecked Sendable {
+  private var advertiser: ServiceAdvertiser?
+
+  public init() {}
+
+  /// `name` is how viewers list it (the device's name); `onEvent` says whether it is on the network.
+  public func start(name: String, port: UInt16, onEvent: (@Sendable (ServiceAdvertiserEvent) -> Void)? = nil) {
+    stop()
+    let advertiser = ServiceAdvertiser(name: name, type: remoteServiceType, port: port)
+    advertiser.start(onEvent: onEvent)
+    self.advertiser = advertiser
+  }
+
+  public func stop() {
+    advertiser?.stop()
+    advertiser = nil
+  }
+}
+#else
+/// Finds no hosts (Windows: no DNS-SD library here yet); hosts are typed in.
 public final class HostBrowser: @unchecked Sendable {
   public init() {}
   public func start(onChange: @escaping @Sendable ([DiscoveredHost]) -> Void) { onChange([]) }
   public func stop() {}
 }
+#endif
 #endif

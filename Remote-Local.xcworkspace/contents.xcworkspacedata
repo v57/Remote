@@ -7,4 +7,7 @@
    <FileRef
       location = "group:../Component">
    </FileRef>
+   <FileRef
+      location = "group:../Platform">
+   </FileRef>
 </Workspace>

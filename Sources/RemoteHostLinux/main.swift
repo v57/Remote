@@ -3,10 +3,11 @@ import RemoteCore
 import RemoteKit
 import CRemoteLinux
 import RemoteLinux
+import RemoteTransport
 
 /// Shares this Linux desktop (X11) with Remote viewers on the Mac, iPhone, iPad and Windows.
 ///
-///     RemoteHostLinux [--port 47990] [--window <title or app> | --windows | --desktop] [--approve-all]
+///     RemoteHostLinux [--port 47990] [--window <title or app> | --windows | --desktop] [--approve-all] [--no-advertise]
 ///                       [--fps 30] [--bitrate 8000000] [--max-dimension 1920] [--list]
 ///
 /// `--windows` (the default) lets viewers pick windows, each its own stream; `--window` shares one; `--desktop` the
@@ -105,6 +106,16 @@ do {
 }
 print("Remote: sharing \(shared.map { X11Windows.title(of: $0) } ?? "the screen") on UDP \(port) as \(deviceName)")
 print("Remote: fingerprint \(identity.fingerprint)")
+// Viewers on the local network list this host (DNS-SD through the avahi-daemon) unless --no-advertise.
+let advertiser = HostAdvertiser()
+if !CommandLine.arguments.contains("--no-advertise") {
+  advertiser.start(name: deviceName, port: port) { event in
+    switch event {
+    case .registered(let name): print("Remote: advertised as \(name)")
+    case .failed(let reason): print("Remote: not advertised: \(reason)")
+    }
+  }
+}
 
 Thread.detachNewThread { [pending] in
   while let line = readLine() {
