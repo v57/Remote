@@ -79,6 +79,21 @@ products += [
   .executable(name: "RemoteHostWindows", targets: ["RemoteHostWindows"]),
   .executable(name: "RemoteViewerWindows", targets: ["RemoteViewerWindows"]),
 ]
+#elseif os(Linux)
+// The Linux host: msquic (Microsoft's libmsquic package, loaded at run time) for QUIC the Apple viewers speak, x264,
+// and an X11 desktop (XGetImage/MIT-SHM capture, XTest input). apt: libmsquic libx264-dev libxtst-dev libxext-dev
+// libssl-dev.
+targets += [
+  .target(
+    name: "CRemoteLinux", exclude: ["msquic"],
+    linkerSettings: [
+      .linkedLibrary("x264"), .linkedLibrary("X11"), .linkedLibrary("Xext"), .linkedLibrary("Xtst"),
+      .linkedLibrary("crypto"), .linkedLibrary("dl"),
+    ]),
+  .target(name: "RemoteLinux", dependencies: ["RemoteKit", "CRemoteLinux"], swiftSettings: library),
+  .executableTarget(name: "RemoteHostLinux", dependencies: ["RemoteLinux"], swiftSettings: library),
+]
+products += [.executable(name: "RemoteHostLinux", targets: ["RemoteHostLinux"])]
 #else
 targets += [
   .target(

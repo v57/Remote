@@ -6,5 +6,5 @@ public let remoteDebug = ProcessInfo.processInfo.environment["REMOTE_DEBUG"] == 
 public func remoteLog(_ category: String, _ message: @autoclosure () -> String) {
   guard remoteDebug else { return }
   print("[remote.\(category)] \(message())")
-  fflush(stdout)
+  fflush(nil)  // every stream: glibc's stdout is a mutable global that strict concurrency rejects
 }
