@@ -147,6 +147,10 @@ public final class LinuxViewerWindow: @unchecked Sendable {
     return modifiers
   }
 
+  /// The USB HID usage a viewer sends for an X keysym (the key's unshifted one), with Ctrl and Super swapped (Ctrl
+  /// goes as ⌘); nil for keys without one, which go as their text.
+  public static func usage(forKeysym keysym: UInt32) -> UInt16? { usages[keysym] }
+
   /// X keysyms (unshifted) as the USB HID usages viewers send, with Ctrl and Super swapped.
   static let usages: [UInt32: UInt16] = {
     var map: [UInt32: UInt16] = [:]

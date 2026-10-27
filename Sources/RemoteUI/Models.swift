@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Observation
 import RemoteCapture
 import RemoteCore
@@ -9,7 +8,7 @@ import RemoteTransport
 
 #if os(macOS)
 import AppKit
-#else
+#elseif canImport(UIKit)
 import UIKit
 #endif
 
@@ -18,12 +17,16 @@ enum Device {
   static var name: String {
     #if os(macOS)
     Host.current().localizedName ?? "Mac"
-    #else
+    #elseif canImport(UIKit)
     UIDevice.current.name
+    #else
+    ProcessInfo.processInfo.hostName
     #endif
   }
 
+  #if canImport(Security)
   static func identity() throws -> DeviceIdentity { try DeviceIdentity.loadOrCreate(name: name) }
+  #endif
 }
 
 /// One connection to a host, as the screens see it.
@@ -45,7 +48,9 @@ public final class ViewerSession: Identifiable {
   }
   let presenter = FramePresenter()
   private var viewer: RemoteViewer?
+  #if !os(Linux)
   private var linkFinder: WiredLinkFinder?
+  #endif
   private let window: UInt32
   private var viewportTask: Task<Void, Never>?
 
@@ -110,11 +115,15 @@ public final class ViewerSession: Identifiable {
 
   func start() {
     do {
+      #if os(Linux)
+      let viewer = try LinuxRemote.viewer(for: host, window: window, maxDimension: Self.maxDimension)
+      #else
       let identity = try Device.identity()
       let connection = QUICTransport.connect(to: host.endpoint, identity: identity)
       let viewer = RemoteViewer(
         deviceName: Device.name, connection: connection, trust: DefaultsTrustStore(key: "knownHosts"),
         maxDimension: Self.maxDimension, window: window)
+      #endif
       let presenter = presenter
       viewer.onFrame = { presenter.present($0) }
       viewer.onStateChange = { [weak self] state in
@@ -133,6 +142,7 @@ public final class ViewerSession: Identifiable {
         }
       }
       viewer.onStats = { [weak self] stats in Task { @MainActor in self?.stats = stats } }
+      #if !os(Linux)
       // Connected over Wi-Fi with a cable to the host: move to the cable (no loss, a fraction of the latency).
       // `RemoteStayOnLink` (Debug) keeps it where it is, to measure Wi-Fi.
       let stays = UserDefaults.standard.bool(forKey: "RemoteStayOnLink")
@@ -152,21 +162,28 @@ public final class ViewerSession: Identifiable {
           finder.start()
         }
       }
+      #endif
       self.viewer = viewer
       #if DEBUG
       applyDebugLaunch()
       #endif
       viewer.start()
     } catch {
+      #if os(Linux)
+      state = .closed(reason: "Can't reach \(host.name): \(error)")
+      #else
       state = .closed(reason: "This device has no identity: \(error)")
+      #endif
     }
   }
 
   func send(_ event: InputEvent) { viewer?.send(event) }
 
   public func close() {
+    #if !os(Linux)
     linkFinder?.stop()
     linkFinder = nil
+    #endif
     viewer?.close()
     viewer = nil
   }
@@ -175,8 +192,10 @@ public final class ViewerSession: Identifiable {
   static var maxDimension: Int {
     #if os(macOS)
     let size = NSScreen.main.map { $0.frame.size.applying(.init(scaleX: $0.backingScaleFactor, y: $0.backingScaleFactor)) }
-    #else
+    #elseif canImport(UIKit)
     let size = Optional(UIScreen.main.nativeBounds.size)
+    #else
+    let size: CGSize? = nil
     #endif
     return min(Int(max(size?.width ?? 2560, size?.height ?? 2560)), 3840)
   }

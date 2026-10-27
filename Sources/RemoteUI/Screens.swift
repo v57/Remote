@@ -43,7 +43,7 @@ public struct SessionView: View {
         SessionStatus(state: session.state, hostName: session.host.name)
       }
     }
-    #if os(macOS)
+    #if os(macOS) || os(Linux)
     .toolbar { ToolbarItemGroup { controls } }
     #else
     .overlay(alignment: .topLeading) {
@@ -254,14 +254,14 @@ public struct HostList: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      FormCard("Connect to", footer: directory.hosts.isEmpty ? "Macs sharing their screen on this network show up here." : nil) {
+      FormCard("Connect to", footer: directory.hosts.isEmpty ? Self.emptyFooter : nil) {
         ForEach(directory.hosts) { host in
           FormRow(host.name, help: "On this network", systemImage: "desktopcomputer", hue: .blue) {
             Button("Connect") { connect(host) }.buttonStyle(.kitPrimary)
           }
         }
         FormRow(
-          "Address", help: "host:port, for a host Bonjour can't see", systemImage: "network", hue: .gray,
+          "Address", help: Self.addressHelp, systemImage: "network", hue: .gray,
           field: TextField("192.168.1.20:\(String(47990))", text: $address).onSubmit(connectToAddress))
       }
       if !address.isEmpty {
@@ -272,6 +272,15 @@ public struct HostList: View {
     .onDisappear { directory.stop() }
   }
 
+  #if os(Linux)
+  // No Bonjour browser here: hosts are typed in.
+  private static let emptyFooter = "Type the address of a Mac, PC or Linux desktop sharing its screen."
+  private static let addressHelp = "host:port"
+  #else
+  private static let emptyFooter = "Macs sharing their screen on this network show up here."
+  private static let addressHelp = "host:port, for a host Bonjour can't see"
+  #endif
+
   private func connectToAddress() {
     let parts = address.split(separator: ":")
     guard let host = parts.first else { return }
@@ -280,8 +289,8 @@ public struct HostList: View {
   }
 }
 
-#if os(macOS)
-/// Sharing this Mac: on and off, what's shared, who may connect.
+#if os(macOS) || os(Linux)
+/// Sharing this Mac (or this Linux desktop): on and off, what's shared, who may connect.
 public struct HostPanel: View {
   @Bindable var controller: HostController
 
@@ -291,9 +300,9 @@ public struct HostPanel: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      FormCard("This Mac", footer: controller.error) {
-        FormRow("Share this Mac", help: statusText, systemImage: "rectangle.on.rectangle", hue: .green) {
-          Toggle("Share this Mac", isOn: Binding(get: { controller.isSharing }, set: { $0 ? controller.start() : controller.stop() }))
+      FormCard(Self.thisDevice, footer: controller.error) {
+        FormRow("Share \(Self.thisDeviceInSentence)", help: statusText, systemImage: "rectangle.on.rectangle", hue: .green) {
+          Toggle("Share \(Self.thisDeviceInSentence)", isOn: Binding(get: { controller.isSharing }, set: { $0 ? controller.start() : controller.stop() }))
             .labelsHidden()
             .toggleStyle(.kitSwitch)
         }
@@ -320,6 +329,7 @@ public struct HostPanel: View {
             .frame(maxWidth: 220)
             .disabled(controller.isSharing)
           }
+          #if os(macOS)
           FormRow(
             "Control like a local mouse",
             help: "Focuses the window and moves this Mac's pointer, so hover works too; off, input reaches it in the background",
@@ -342,6 +352,7 @@ public struct HostPanel: View {
                 .disabled(controller.isSharing)
             }
           }
+          #endif
         }
       }
       .onChange(of: controller.source) {
@@ -358,7 +369,7 @@ public struct HostPanel: View {
       }
     }
     .kitDialog(
-      "Allow \(controller.pendingRequest?.deviceName ?? "this device") to control this Mac?",
+      "Allow \(controller.pendingRequest?.deviceName ?? "this device") to control \(Self.thisDeviceInSentence)?",
       isPresented: Binding(
         get: { controller.pendingRequest != nil },
         set: { if !$0 { controller.pendingRequest?.deny(); controller.pendingRequest = nil } }),
@@ -370,6 +381,14 @@ public struct HostPanel: View {
       controller.pendingRequest = nil
     }
   }
+
+  #if os(macOS)
+  private static let thisDevice = "This Mac"
+  private static let thisDeviceInSentence = "this Mac"
+  #else
+  private static let thisDevice = "This computer"
+  private static let thisDeviceInSentence = "this computer"
+  #endif
 
   private var statusText: String {
     switch controller.state {

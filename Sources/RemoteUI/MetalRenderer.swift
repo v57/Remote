@@ -1,3 +1,4 @@
+#if canImport(Metal)
 import CoreVideo
 import Metal
 import QuartzCore
@@ -290,3 +291,4 @@ nonisolated final class MetalRenderer: @unchecked Sendable {
     }
     """
 }
+#endif

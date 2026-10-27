@@ -203,7 +203,7 @@ final class VideoInputView: NSView {
   }
 }
 
-#else
+#elseif canImport(UIKit)
 import UIKit
 
 extension RemoteVideoView: UIViewRepresentable {
@@ -654,6 +654,108 @@ final class KeyboardProxy: UIView, UIKeyInput {
 
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     if owner?.forward(presses, down: false) != true { super.pressesEnded(presses, with: event) }
+  }
+}
+#else
+import RemoteLinux
+
+// Linux (v57's SwiftUI on GTK): the newest decoded picture drawn as an image, with GTK's raw input over it
+// (`onGtkInput`: every button, the wheel, and keys by position while the picture has focus).
+extension RemoteVideoView: View {
+  var body: some View {
+    LinuxVideoView(presenter: presenter, output: presenter.output, send: send)
+  }
+}
+
+struct LinuxVideoView: View {
+  let presenter: FramePresenter
+  let output: VideoOutput
+  let send: (InputEvent) -> Void
+  @State private var keys = HeldKeys()
+
+  /// Keys down on the host, released when the picture loses focus.
+  final class HeldKeys {
+    var usages: Set<UInt16> = []
+  }
+
+  var body: some View {
+    GeometryReader { proxy in
+      let bounds = CGRect(origin: .zero, size: proxy.size)
+      let map = presenter.mapping(in: bounds)
+      let rect = map.rect(for: map.region)
+      ZStack {
+        Color.black
+        // Read so a new picture or a zoom redraws.
+        let _ = output.generation
+        if let image = output.image {
+          Image(decorative: image, scale: 1)
+            .resizable()
+            .frame(width: max(rect.width, 1), height: max(rect.height, 1))
+            .position(x: rect.midX, y: rect.midY)
+        }
+      }
+      .clipped()
+      .onGtkInput { handle($0, mapping: map) }
+    }
+    .onAppear {
+      let output = output
+      presenter.onSizeChange = { _ in DispatchQueue.main.async { MainActor.assumeIsolated { output.generation &+= 1 } } }
+    }
+  }
+
+  private func handle(_ event: GtkInputEvent, mapping: VideoMapping) -> Bool {
+    let (x, y) = mapping.normalize(event.location)
+    switch event.kind {
+    case .motion:
+      send(.pointerMove(x: x, y: y))
+    case .buttonDown(let number, let clicks):
+      guard let button = Self.button(number) else { return false }
+      send(.pointerButton(button, down: true, x: x, y: y, clicks: UInt8(clamping: clicks)))
+    case .buttonUp(let number):
+      guard let button = Self.button(number) else { return false }
+      send(.pointerButton(button, down: false, x: x, y: y, clicks: 1))
+    case .scroll(let dx, let dy, _):
+      // GTK's positive dy scrolls down; Remote's (a Mac's) moves the content down. A notch is a line.
+      send(.scroll(dx: Float(-dx), dy: Float(-dy), continuous: false, phase: .none))
+    case .keyDown(_, let keysym, _, let text):
+      if let usage = LinuxViewerWindow.usage(forKeysym: keysym) {
+        keys.usages.insert(usage)
+        send(.key(usage: usage, down: true, modifiers: Self.modifiers(event.state)))
+      } else if !text.isEmpty, !text.unicodeScalars.contains(where: { $0.value < 0x20 }) {
+        // No key for it here (a dead key's result, a symbol only this layout has): the text.
+        send(.text(text))
+      } else {
+        return false
+      }
+    case .keyUp(_, let keysym, _):
+      guard let usage = LinuxViewerWindow.usage(forKeysym: keysym) else { return false }
+      keys.usages.remove(usage)
+      send(.key(usage: usage, down: false, modifiers: Self.modifiers(event.state)))
+    case .focusLost:
+      for usage in keys.usages { send(.key(usage: usage, down: false, modifiers: [])) }
+      keys.usages.removeAll()
+    }
+    return true
+  }
+
+  private static func button(_ number: Int) -> MouseButton? {
+    switch number {
+    case 1: .left
+    case 2: .middle
+    case 3: .right
+    default: nil
+    }
+  }
+
+  /// GDK's modifier mask as Remote's: Ctrl goes as ⌘ and Super as Control, as in RemoteViewerLinux.
+  private static func modifiers(_ state: UInt32) -> KeyModifiers {
+    var modifiers: KeyModifiers = []
+    if state & GtkInputEvent.shiftMask != 0 { modifiers.insert(.shift) }
+    if state & GtkInputEvent.controlMask != 0 { modifiers.insert(.command) }
+    if state & GtkInputEvent.altMask != 0 { modifiers.insert(.option) }
+    if state & GtkInputEvent.superMask != 0 { modifiers.insert(.control) }
+    if state & GtkInputEvent.lockMask != 0 { modifiers.insert(.capsLock) }
+    return modifiers
   }
 }
 #endif

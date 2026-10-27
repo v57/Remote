@@ -1,4 +1,4 @@
-#if canImport(Network)
+#if canImport(Network) && canImport(Darwin)
 import Foundation
 import Network
 
@@ -49,5 +49,30 @@ public final class HostBrowser: @unchecked Sendable {
     browser?.cancel()
     browser = nil
   }
+}
+#else
+import Foundation
+
+// Off Apple platforms (Linux) the Network stand-in some packages bring would make `canImport(Network)` true above;
+// Network.framework's QUIC and Bonjour are Apple's, so hosts there are typed in by address.
+
+/// A host typed in by address.
+public struct DiscoveredHost: Identifiable, Hashable, Sendable {
+  public var id: String
+  public var name: String
+  public var hostName: String
+  public var port: UInt16
+
+  /// A host at a fixed address.
+  public static func address(_ host: String, port: UInt16) -> DiscoveredHost {
+    DiscoveredHost(id: "\(host):\(port)", name: host, hostName: host, port: port)
+  }
+}
+
+/// Finds no hosts: there is no Bonjour browser here yet.
+public final class HostBrowser: @unchecked Sendable {
+  public init() {}
+  public func start(onChange: @escaping @Sendable ([DiscoveredHost]) -> Void) { onChange([]) }
+  public func stop() {}
 }
 #endif

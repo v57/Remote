@@ -1,26 +1,42 @@
+#if canImport(QuartzCore)
 import AVFoundation
 import CoreMedia
 import CoreVideo
 import QuartzCore
+#else
+import CoreGraphics
+import Observation
+import RemoteLinux
+#endif
+import Foundation
 import RemoteCore
 
 /// Shows decoded frames as they arrive, with no queue. Through Metal with MetalFX upscaling where the GPU has it
 /// (`MetalRenderer`), otherwise through an `AVSampleBufferDisplayLayer` with each frame marked to display immediately.
 /// `RemoteRenderer` (a default or environment variable, Debug) picks one to compare: `metalfx`, `bilinear` (Metal
-/// without MetalFX) or `layer`.
+/// without MetalFX) or `layer`. On Linux the decoder's BGRA pictures become images `RemoteVideoView` draws
+/// (`output`).
 nonisolated final class FramePresenter: @unchecked Sendable {
   enum Renderer: String, Sendable {
     case metalFX = "MetalFX"
     case bilinear = "Bilinear"
     case layer = "Display layer"
+    case image = "Image"
   }
 
-  let layer: CALayer
   let renderer: Renderer
+  #if canImport(QuartzCore)
+  let layer: CALayer
   private let metal: MetalRenderer?
   private let display: AVSampleBufferDisplayLayer?
-  private let lock = NSLock()
   private var format: CMVideoFormatDescription?
+  #else
+  /// The newest picture, for the view.
+  @MainActor let output: VideoOutput
+  private var pendingImage: CGImage?
+  private var imageScheduled = false
+  #endif
+  private let lock = NSLock()
   private var size: CGSize = .zero
   /// The whole source's shape (from the stream's info), the part of it on screen (zoom), and the part the latest
   /// frame shows (the host sends what's on screen, a moment after a zoom).
@@ -33,6 +49,12 @@ nonisolated final class FramePresenter: @unchecked Sendable {
   var onVisibleChange: (@Sendable (NormalizedRect) -> Void)?
   static let maxZoom = 8.0
 
+  #if !canImport(QuartzCore)
+  @MainActor init() {
+    renderer = .image
+    output = VideoOutput()
+  }
+  #else
   init() {
     let asked = UserDefaults.standard.string(forKey: "RemoteRenderer")
       ?? ProcessInfo.processInfo.environment["RemoteRenderer"]
@@ -56,6 +78,7 @@ nonisolated final class FramePresenter: @unchecked Sendable {
     }
     remoteLog("viewer", "renderer: \(renderer.rawValue)")
   }
+  #endif
 
   var videoSize: CGSize { lock.withLock { size } }
 
@@ -131,6 +154,7 @@ nonisolated final class FramePresenter: @unchecked Sendable {
     onSizeChange?(videoSize)
   }
 
+  #if canImport(QuartzCore)
   /// Whether frames go through MetalFX right now (the picture is smaller than the view).
   var upscales: Bool { metal?.upscales ?? false }
 
@@ -203,7 +227,54 @@ nonisolated final class FramePresenter: @unchecked Sendable {
     if renderer.requiresFlushToResumeDecoding || renderer.status == .failed { renderer.flush() }
     renderer.enqueue(sample)
   }
+  #else
+  var upscales: Bool { false }
+
+  /// Any thread: the decoder's BGRA picture as an image, published on the main queue (a newer one replaces a picture
+  /// not shown yet).
+  func present(_ frame: VideoFrame) {
+    guard let picture = frame.image as? BGRAFrame, let provider = CGDataProvider(data: picture.data),
+      let image = CGImage(
+        width: picture.width, height: picture.height, bitsPerComponent: 8, bitsPerPixel: 32,
+        bytesPerRow: picture.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(
+          rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else { return }
+    let (changed, schedule) = lock.withLock { () -> (Bool, Bool) in
+      let newSize = CGSize(width: frame.width, height: frame.height)
+      let changed = newSize != size || frame.region != region
+      size = newSize
+      region = frame.region
+      pendingImage = image
+      defer { imageScheduled = true }
+      return (changed, !imageScheduled)
+    }
+    if changed { onSizeChange?(CGSize(width: frame.width, height: frame.height)) }
+    guard schedule else { return }
+    DispatchQueue.main.async { [self] in
+      let image = lock.withLock { () -> CGImage? in
+        imageScheduled = false
+        defer { pendingImage = nil }
+        return pendingImage
+      }
+      MainActor.assumeIsolated {
+        if let image { output.image = image }
+        output.generation &+= 1
+      }
+    }
+  }
+  #endif
 }
+
+#if !canImport(QuartzCore)
+/// The picture the Linux video view draws.
+@MainActor @Observable final class VideoOutput {
+  var image: CGImage?
+  /// Bumped with each picture and each layout change (zoom, a new region), so the view redraws.
+  var generation = 0
+}
+#endif
 
 /// Where the source sits inside a view: the visible part of it (all of it unless zoomed in) fills the aspect-fit
 /// rectangle; a frame showing `region` goes where that region is. Touches and clicks map back to 0...1 of the whole
