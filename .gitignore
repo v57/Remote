@@ -40,3 +40,5 @@ KANBAN*.md
 /Remote.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 /Remote-Local.xcworkspace/xcshareddata/
 /.swiftpm/
+/App/.swiftpm/
+/App/Package.resolved

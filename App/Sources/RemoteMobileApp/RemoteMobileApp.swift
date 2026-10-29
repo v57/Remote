@@ -1,15 +1,19 @@
+// The iPhone and iPad app (a viewer); its entry point is App/Sources/RemoteMobile/RemoteMobileMain.swift. iOS only:
+// App/Package.swift builds this library on the Mac too (swift build), where fullScreenCover does not exist.
+#if os(iOS)
 import ComponentKit
 import RemoteUI
 import SwiftUI
 
-@main
-struct RemoteApp: App {
+public struct RemoteMobileApp: App {
   @State private var sessions = SessionStore()
   /// The streams open to a host (one per window) and the one in front; the others are paused.
   @State private var streams: [ViewerSession] = []
   @State private var front: UUID?
 
-  var body: some Scene {
+  public init() {}
+
+  public var body: some Scene {
     WindowGroup {
       NavigationStack {
         ScrollView {
@@ -154,3 +158,4 @@ struct StreamTab: View {
     }
   }
 }
+#endif

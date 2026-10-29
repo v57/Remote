@@ -1,0 +1,55 @@
+// swift-tools-version: 6.4
+import PackageDescription
+
+// The Remote apps, all of them but their entry points: Remote.xcodeproj (at the repository's root) builds
+// Sources/Remote/RemoteMain.swift into the Mac app and Sources/RemoteMobile/RemoteMobileMain.swift into the iPhone and
+// iPad app, with Resources (their Info.plists); on Linux the Remote target below builds RemoteMain.swift. The kits
+// (RemoteUI and the layers under it) are the package one folder up, which other repositories can depend on without
+// the app.
+
+/// Another v57 repository: GitHub's main branch, or the checkout next to this one with `V57_LOCAL=1`.
+func v57(_ name: String) -> Package.Dependency {
+  Context.environment["V57_LOCAL"] == nil
+    ? .package(url: "https://github.com/v57/\(name).git", branch: "main") : .package(path: "../../\(name)")
+}
+
+/// The apps' settings (as their Xcode targets had them).
+let app: [SwiftSetting] = [
+  .swiftLanguageMode(.v6), .defaultIsolation(MainActor.self), .enableUpcomingFeature("ApproachableConcurrency"),
+  .enableUpcomingFeature("MemberImportVisibility"),
+]
+let appDependencies: [Target.Dependency] = [
+  .product(name: "RemoteUI", package: "Remote"), .product(name: "ComponentKit", package: "Component"),
+]
+
+let package = Package(
+  name: "RemoteApp",
+  platforms: [.macOS(.v14), .iOS(.v17)],
+  products: [.library(name: "RemoteApp", targets: ["RemoteApp"])],
+  // This repository's kits, and the shared design.
+  dependencies: [.package(path: ".."), v57("Component")],
+  targets: [
+    // The Mac app (host and viewer), and the Linux app.
+    .target(name: "RemoteApp", dependencies: appDependencies, swiftSettings: app),
+  ])
+
+#if os(Windows) || os(Linux)
+// Off Apple platforms SwiftUI is v57/SwiftUI. Only here: on Apple platforms the apps use Apple's SwiftUI, and
+// v57/SwiftUI (with its swift-syntax) stays out of the package graph Xcode resolves. No Windows app yet (RemoteUI is
+// Apple and Linux only; Windows has the RemoteHostWindows and RemoteViewerWindows executables).
+package.dependencies += [v57("SwiftUI")]
+for target in package.targets where target.name == "RemoteApp" {
+  target.dependencies += [.product(name: "SwiftUI", package: "SwiftUI")]
+}
+#if os(Linux)
+// The app on SwiftUI's GTK backend (V57_LOCAL=1 swift build --product Remote).
+package.targets.append(
+  .executableTarget(
+    name: "Remote", dependencies: ["RemoteApp", .product(name: "SwiftUI", package: "SwiftUI")], swiftSettings: app))
+package.products.append(.executable(name: "Remote", targets: ["Remote"]))
+#endif
+#else
+// The iPhone and iPad app (a viewer): iOS-only code, an empty module on the Mac (where swift build builds it too).
+package.targets.append(.target(name: "RemoteMobileApp", dependencies: appDependencies, swiftSettings: app))
+package.products.append(.library(name: "RemoteMobileApp", targets: ["RemoteMobileApp"]))
+#endif

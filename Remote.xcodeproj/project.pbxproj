@@ -7,10 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		AE0700000000000000000F01 /* RemoteUI in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E01 /* RemoteUI */; };
-		AE0700000000000000000F02 /* ComponentKit in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E02 /* ComponentKit */; };
-		AE0700000000000000000F11 /* RemoteUI in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E11 /* RemoteUI */; };
-		AE0700000000000000000F12 /* ComponentKit in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E12 /* ComponentKit */; };
+		AE0700000000000000000F03 /* RemoteApp in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E03 /* RemoteApp */; };
+		AE0700000000000000000F13 /* RemoteMobileApp in Frameworks */ = {isa = PBXBuildFile; productRef = AE0700000000000000000E13 /* RemoteMobileApp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -18,15 +16,46 @@
 		AE0700000000000000001120 /* Remote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Remote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		AE0700000000000000000012 /* Exceptions for "Resources" folder in "Remote" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				"Info-iOS.plist",
+				"Info-macOS.plist",
+			);
+			target = AE0700000000000100000000 /* Remote */;
+		};
+		AE0700000000000000001012 /* Exceptions for "Resources" folder in "Remote iOS" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				"Info-iOS.plist",
+				"Info-macOS.plist",
+			);
+			target = AE0700000000001100000000 /* Remote iOS */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		AE0700000000000000000010 /* Remote */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Remote;
+			name = Remote;
+			path = App/Sources/Remote;
 			sourceTree = "<group>";
 		};
-		AE0700000000000000001010 /* Remote-iOS */ = {
+		AE0700000000000000000011 /* Resources */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = "Remote-iOS";
+			exceptions = (
+				AE0700000000000000000012 /* Exceptions for "Resources" folder in "Remote" target */,
+				AE0700000000000000001012 /* Exceptions for "Resources" folder in "Remote iOS" target */,
+			);
+			name = Resources;
+			path = App/Resources;
+			sourceTree = "<group>";
+		};
+		AE0700000000000000001010 /* RemoteMobile */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = RemoteMobile;
+			path = App/Sources/RemoteMobile;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -35,15 +64,13 @@
 		AE0700000000000130000000 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
-				AE0700000000000000000F01 /* RemoteUI in Frameworks */,
-				AE0700000000000000000F02 /* ComponentKit in Frameworks */,
+				AE0700000000000000000F03 /* RemoteApp in Frameworks */,
 			);
 		};
 		AE0700000000001130000000 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
-				AE0700000000000000000F11 /* RemoteUI in Frameworks */,
-				AE0700000000000000000F12 /* ComponentKit in Frameworks */,
+				AE0700000000000000000F13 /* RemoteMobileApp in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -53,7 +80,8 @@
 			isa = PBXGroup;
 			children = (
 				AE0700000000000000000010 /* Remote */,
-				AE0700000000000000001010 /* Remote-iOS */,
+				AE0700000000000000001010 /* RemoteMobile */,
+				AE0700000000000000000011 /* Resources */,
 				AE0700000000000000000020 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -82,11 +110,11 @@
 			);
 			fileSystemSynchronizedGroups = (
 				AE0700000000000000000010 /* Remote */,
+				AE0700000000000000000011 /* Resources */,
 			);
 			name = Remote;
 			packageProductDependencies = (
-				AE0700000000000000000E01 /* RemoteUI */,
-				AE0700000000000000000E02 /* ComponentKit */,
+				AE0700000000000000000E03 /* RemoteApp */,
 			);
 			productName = Remote;
 			productReference = AE0700000000000000000120 /* Remote.app */;
@@ -103,12 +131,12 @@
 			buildRules = (
 			);
 			fileSystemSynchronizedGroups = (
-				AE0700000000000000001010 /* Remote-iOS */,
+				AE0700000000000000001010 /* RemoteMobile */,
+				AE0700000000000000000011 /* Resources */,
 			);
 			name = "Remote iOS";
 			packageProductDependencies = (
-				AE0700000000000000000E11 /* RemoteUI */,
-				AE0700000000000000000E12 /* ComponentKit */,
+				AE0700000000000000000E13 /* RemoteMobileApp */,
 			);
 			productName = Remote;
 			productReference = AE0700000000000000001120 /* Remote.app */;
@@ -142,8 +170,8 @@
 			mainGroup = AE0700000000000000000001;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				AE0700000000000000000D03 /* XCLocalSwiftPackageReference "App" */,
 				AE0700000000000000000D01 /* XCLocalSwiftPackageReference "." */,
-				AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */,
 			);
 			preferredProjectObjectVersion = 90;
 			productRefGroup = AE0700000000000000000020 /* Products */;
@@ -191,7 +219,7 @@
 				DEVELOPMENT_TEAM = AUCR797TMH;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "Info-iOS.plist";
+				INFOPLIST_FILE = "App/Resources/Info-iOS.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Remote;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
@@ -226,7 +254,7 @@
 				DEVELOPMENT_TEAM = AUCR797TMH;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "Info-iOS.plist";
+				INFOPLIST_FILE = "App/Resources/Info-iOS.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Remote;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
@@ -310,7 +338,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "Info-macOS.plist";
+				INFOPLIST_FILE = "App/Resources/Info-macOS.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Remote;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
@@ -341,7 +369,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "Info-macOS.plist";
+				INFOPLIST_FILE = "App/Resources/Info-macOS.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Remote;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Dmitry Kozlov. MIT License.";
@@ -394,37 +422,22 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = .;
 		};
+		AE0700000000000000000D03 /* XCLocalSwiftPackageReference "App" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = App;
+		};
 /* End XCLocalSwiftPackageReference section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/v57/Component.git";
-			requirement = {
-				branch = main;
-				kind = branch;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
-
 /* Begin XCSwiftPackageProductDependency section */
-		AE0700000000000000000E01 /* RemoteUI */ = {
+		AE0700000000000000000E03 /* RemoteApp */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = RemoteUI;
+			package = AE0700000000000000000D03 /* XCLocalSwiftPackageReference "App" */;
+			productName = RemoteApp;
 		};
-		AE0700000000000000000E02 /* ComponentKit */ = {
+		AE0700000000000000000E13 /* RemoteMobileApp */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */;
-			productName = ComponentKit;
-		};
-		AE0700000000000000000E11 /* RemoteUI */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = RemoteUI;
-		};
-		AE0700000000000000000E12 /* ComponentKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AE0700000000000000000D02 /* XCRemoteSwiftPackageReference "Component" */;
-			productName = ComponentKit;
+			package = AE0700000000000000000D03 /* XCLocalSwiftPackageReference "App" */;
+			productName = RemoteMobileApp;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

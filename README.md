@@ -16,7 +16,9 @@ Every layer sits behind its own interface so it can be swapped while testing:
 | `RemoteKit` | `RemoteHost` and `RemoteViewer` sessions: pairing, streaming, keyframe recovery, input |
 | `RemoteUI` | SwiftUI: the video view with input capture, host and viewer screens |
 
-The apps are in `Remote.xcodeproj`: `Remote` (macOS, host and viewer) and `Remote iOS` (viewer).
+The apps are in `Remote.xcodeproj`: `Remote` (macOS, host and viewer) and `Remote iOS` (viewer). Their code is the
+package in `App/` (the `RemoteApp` and `RemoteMobileApp` libraries; the project builds only their entry points and
+`App/Resources`), which also builds the Remote app on Linux.
 
 ## Pairing
 

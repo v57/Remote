@@ -2,12 +2,14 @@ import ComponentKit
 import RemoteUI
 import SwiftUI
 
-@main
-struct RemoteApp: App {
+/// The Mac app (host and viewer), and the Linux app: its entry point is App/Sources/Remote/RemoteMain.swift.
+public struct RemoteApp: App {
   @State private var host = HostController()
   @State private var sessions = SessionStore()
 
-  var body: some Scene {
+  public init() {}
+
+  public var body: some Scene {
     WindowGroup("Remote") {
       HomeView(host: host, sessions: sessions)
         .componentKit()

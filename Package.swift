@@ -99,8 +99,8 @@ products += [
   .executable(name: "RemoteHostLinux", targets: ["RemoteHostLinux"]),
   .executable(name: "RemoteViewerLinux", targets: ["RemoteViewerLinux"]),
 ]
-// The app on v57's SwiftUI (GTK): RemoteUI's screens over the Linux host and viewer (V57_LOCAL=1 swift build
-// --product Remote).
+// RemoteUI on v57's SwiftUI (GTK), over the Linux host and viewer: the Remote app's screens (the app itself is the
+// package in App/: cd App && V57_LOCAL=1 swift build --product Remote).
 targets += [
   .target(
     name: "RemoteUI",
@@ -109,14 +109,8 @@ targets += [
       .product(name: "SwiftUI", package: "SwiftUI"),
     ],
     swiftSettings: ui),
-  .executableTarget(
-    name: "RemoteApp",
-    dependencies: [
-      "RemoteUI", .product(name: "ComponentKit", package: "Component"), .product(name: "SwiftUI", package: "SwiftUI"),
-    ],
-    path: "Remote", swiftSettings: ui),
 ]
-products += [.library(name: "RemoteUI", targets: ["RemoteUI"]), .executable(name: "Remote", targets: ["RemoteApp"])]
+products += [.library(name: "RemoteUI", targets: ["RemoteUI"])]
 dependencies += [v57("Component"), v57("SwiftUI"), v57("Platform")]
 #else
 targets += [
