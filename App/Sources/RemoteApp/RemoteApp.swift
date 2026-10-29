@@ -2,7 +2,8 @@ import ComponentKit
 import RemoteUI
 import SwiftUI
 
-/// The Mac app (host and viewer), and the Linux app: its entry point is App/Sources/Remote/RemoteMain.swift.
+/// The Mac app (host and viewer), and the Linux and Windows apps: its entry point is
+/// App/Sources/Remote/RemoteMain.swift.
 public struct RemoteApp: App {
   @State private var host = HostController()
   @State private var sessions = SessionStore()

@@ -19,6 +19,8 @@ enum Device {
     Host.current().localizedName ?? "Mac"
     #elseif canImport(UIKit)
     UIDevice.current.name
+    #elseif os(Windows)
+    ProcessInfo.processInfo.environment["COMPUTERNAME"] ?? ProcessInfo.processInfo.hostName
     #else
     ProcessInfo.processInfo.hostName
     #endif
@@ -48,7 +50,7 @@ public final class ViewerSession: Identifiable {
   }
   let presenter = FramePresenter()
   private var viewer: RemoteViewer?
-  #if !os(Linux)
+  #if !os(Linux) && !os(Windows)
   private var linkFinder: WiredLinkFinder?
   #endif
   private let window: UInt32
@@ -115,8 +117,8 @@ public final class ViewerSession: Identifiable {
 
   func start() {
     do {
-      #if os(Linux)
-      let viewer = try LinuxRemote.viewer(for: host, window: window, maxDimension: Self.maxDimension)
+      #if os(Linux) || os(Windows)
+      let viewer = try NativeRemote.viewer(for: host, window: window, maxDimension: Self.maxDimension)
       #else
       let identity = try Device.identity()
       let connection = QUICTransport.connect(to: host.endpoint, identity: identity)
@@ -142,7 +144,7 @@ public final class ViewerSession: Identifiable {
         }
       }
       viewer.onStats = { [weak self] stats in Task { @MainActor in self?.stats = stats } }
-      #if !os(Linux)
+      #if !os(Linux) && !os(Windows)
       // Connected over Wi-Fi with a cable to the host: move to the cable (no loss, a fraction of the latency).
       // `RemoteStayOnLink` (Debug) keeps it where it is, to measure Wi-Fi.
       let stays = UserDefaults.standard.bool(forKey: "RemoteStayOnLink")
@@ -169,7 +171,7 @@ public final class ViewerSession: Identifiable {
       #endif
       viewer.start()
     } catch {
-      #if os(Linux)
+      #if os(Linux) || os(Windows)
       state = .closed(reason: "Can't reach \(host.name): \(error)")
       #else
       state = .closed(reason: "This device has no identity: \(error)")
@@ -180,7 +182,7 @@ public final class ViewerSession: Identifiable {
   func send(_ event: InputEvent) { viewer?.send(event) }
 
   public func close() {
-    #if !os(Linux)
+    #if !os(Linux) && !os(Windows)
     linkFinder?.stop()
     linkFinder = nil
     #endif

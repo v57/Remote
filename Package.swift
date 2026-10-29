@@ -79,6 +79,19 @@ products += [
   .executable(name: "RemoteHostWindows", targets: ["RemoteHostWindows"]),
   .executable(name: "RemoteViewerWindows", targets: ["RemoteViewerWindows"]),
 ]
+// RemoteUI on v57's SwiftUI (WinUI), over the Windows host and viewer: the Remote app's screens (the app itself is the
+// package in App/: SwiftUI's Windows/scripts/build-app.ps1 -PackagePath <App> -Product RemoteWinUI).
+targets += [
+  .target(
+    name: "RemoteUI",
+    dependencies: [
+      "RemoteKit", "RemoteWindows", .product(name: "ComponentKit", package: "Component"),
+      .product(name: "SwiftUI", package: "SwiftUI"),
+    ],
+    swiftSettings: ui),
+]
+products += [.library(name: "RemoteUI", targets: ["RemoteUI"])]
+dependencies += [v57("Component"), v57("SwiftUI")]
 #elseif os(Linux)
 // The Linux host and viewer: msquic (Microsoft's libmsquic package, loaded at run time) for QUIC the Apple side speaks,
 // x264 and libavcodec, and an X11 desktop (XGetImage/MIT-SHM capture, XTest input, a plain window for the viewer).

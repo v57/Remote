@@ -135,7 +135,7 @@ public final class ViewerWindow: @unchecked Sendable {
       }
       if down { charsAsText = false }
       if down { keysDown.insert(usage) } else { keysDown.remove(usage) }
-      onInput?(.key(usage: usage, down: down, modifiers: Self.modifiers()))
+      onInput?(.key(usage: usage, down: down, modifiers: Self.heldModifiers()))
       return 0  // Alt and F10 would open the menu otherwise
     case WM_CHAR:
       guard charsAsText else { break }
@@ -253,7 +253,8 @@ public final class ViewerWindow: @unchecked Sendable {
     onInput?(.pointerButton(button, down: down, x: p.x, y: p.y, clicks: clicks))
   }
 
-  private static func modifiers() -> KeyModifiers {
+  /// The modifiers held now, as Remote's: Ctrl goes as ⌘ and the Windows key as Control.
+  public static func heldModifiers() -> KeyModifiers {
     var modifiers: KeyModifiers = []
     func held(_ vk: Int32) -> Bool { GetKeyState(vk) < 0 }
     if held(VK_SHIFT) { modifiers.insert(.shift) }
@@ -265,7 +266,7 @@ public final class ViewerWindow: @unchecked Sendable {
   }
 
   /// A Windows virtual key as the USB HID usage viewers send, with Ctrl and the Windows key swapped.
-  static func usage(vk: Int32, extended: Bool) -> UInt16? {
+  public static func usage(vk: Int32, extended: Bool) -> UInt16? {
     switch vk {
     case VK_SHIFT: return 0xE1
     case VK_CONTROL: return extended ? 0xE7 : 0xE3

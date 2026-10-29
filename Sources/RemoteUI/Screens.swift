@@ -43,7 +43,7 @@ public struct SessionView: View {
         SessionStatus(state: session.state, hostName: session.host.name)
       }
     }
-    #if os(macOS) || os(Linux)
+    #if os(macOS) || os(Linux) || os(Windows)
     .toolbar { ToolbarItemGroup { controls } }
     #else
     .overlay(alignment: .topLeading) {
@@ -272,10 +272,13 @@ public struct HostList: View {
     .onDisappear { directory.stop() }
   }
 
-  #if os(Linux)
-  // No Bonjour browser here: hosts are typed in.
+  #if os(Windows)
+  // No DNS-SD browser here yet: hosts are typed in.
   private static let emptyFooter = "Type the address of a Mac, PC or Linux desktop sharing its screen."
   private static let addressHelp = "host:port"
+  #elseif os(Linux)
+  private static let emptyFooter = "Computers sharing their screen on this network show up here."
+  private static let addressHelp = "host:port, for a host Bonjour can't see"
   #else
   private static let emptyFooter = "Macs sharing their screen on this network show up here."
   private static let addressHelp = "host:port, for a host Bonjour can't see"
@@ -289,8 +292,8 @@ public struct HostList: View {
   }
 }
 
-#if os(macOS) || os(Linux)
-/// Sharing this Mac (or this Linux desktop): on and off, what's shared, who may connect.
+#if os(macOS) || os(Linux) || os(Windows)
+/// Sharing this Mac (or this Linux or Windows desktop): on and off, what's shared, who may connect.
 public struct HostPanel: View {
   @Bindable var controller: HostController
 

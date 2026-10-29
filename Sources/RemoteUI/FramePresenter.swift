@@ -6,7 +6,11 @@ import QuartzCore
 #else
 import CoreGraphics
 import Observation
+#if os(Linux)
 import RemoteLinux
+#elseif os(Windows)
+import RemoteWindows
+#endif
 #endif
 import Foundation
 import RemoteCore
@@ -268,7 +272,7 @@ nonisolated final class FramePresenter: @unchecked Sendable {
 }
 
 #if !canImport(QuartzCore)
-/// The picture the Linux video view draws.
+/// The picture the Linux and Windows video view draws.
 @MainActor @Observable final class VideoOutput {
   var image: CGImage?
   /// Bumped with each picture and each layout change (zoom, a new region), so the view redraws.

@@ -657,17 +657,22 @@ final class KeyboardProxy: UIView, UIKeyInput {
   }
 }
 #else
+#if os(Linux)
 import RemoteLinux
+#else
+import RemoteWindows
+#endif
 
-// Linux (v57's SwiftUI on GTK): the newest decoded picture drawn as an image, with GTK's raw input over it
-// (`onGtkInput`: every button, the wheel, and keys by position while the picture has focus).
+// Linux and Windows (v57's SwiftUI on GTK and WinUI): the newest decoded picture drawn as an image, with the
+// backend's raw input over it (`onGtkInput`, `onWinUIInput`: every button, the wheel, and keys while the picture has
+// focus).
 extension RemoteVideoView: View {
   var body: some View {
-    LinuxVideoView(presenter: presenter, output: presenter.output, send: send)
+    DesktopVideoView(presenter: presenter, output: presenter.output, send: send)
   }
 }
 
-struct LinuxVideoView: View {
+struct DesktopVideoView: View {
   let presenter: FramePresenter
   let output: VideoOutput
   let send: (InputEvent) -> Void
@@ -676,6 +681,8 @@ struct LinuxVideoView: View {
   /// Keys down on the host, released when the picture loses focus.
   final class HeldKeys {
     var usages: Set<UInt16> = []
+    /// Windows: the last key down had no HID usage (a Unicode packet, an IME's result), so its character goes as text.
+    var charsAsText = false
   }
 
   var body: some View {
@@ -695,7 +702,11 @@ struct LinuxVideoView: View {
         }
       }
       .clipped()
+      #if os(Linux)
       .onGtkInput { handle($0, mapping: map) }
+      #else
+      .onWinUIInput { handle($0, mapping: map) }
+      #endif
     }
     .onAppear {
       let output = output
@@ -703,6 +714,17 @@ struct LinuxVideoView: View {
     }
   }
 
+  /// The backends' button numbers (GDK's on both).
+  private static func button(_ number: Int) -> MouseButton? {
+    switch number {
+    case 1: .left
+    case 2: .middle
+    case 3: .right
+    default: nil
+    }
+  }
+
+  #if os(Linux)
   private func handle(_ event: GtkInputEvent, mapping: VideoMapping) -> Bool {
     let (x, y) = mapping.normalize(event.location)
     switch event.kind {
@@ -738,15 +760,6 @@ struct LinuxVideoView: View {
     return true
   }
 
-  private static func button(_ number: Int) -> MouseButton? {
-    switch number {
-    case 1: .left
-    case 2: .middle
-    case 3: .right
-    default: nil
-    }
-  }
-
   /// GDK's modifier mask as Remote's: Ctrl goes as ⌘ and Super as Control, as in RemoteViewerLinux.
   private static func modifiers(_ state: UInt32) -> KeyModifiers {
     var modifiers: KeyModifiers = []
@@ -757,5 +770,45 @@ struct LinuxVideoView: View {
     if state & GtkInputEvent.lockMask != 0 { modifiers.insert(.capsLock) }
     return modifiers
   }
+  #else
+  private func handle(_ event: WinUIInputEvent, mapping: VideoMapping) -> Bool {
+    let (x, y) = mapping.normalize(event.location)
+    switch event.kind {
+    case .motion:
+      send(.pointerMove(x: x, y: y))
+    case .buttonDown(let number, let clicks):
+      guard let button = Self.button(number) else { return false }
+      send(.pointerButton(button, down: true, x: x, y: y, clicks: UInt8(clamping: clicks)))
+    case .buttonUp(let number):
+      guard let button = Self.button(number) else { return false }
+      send(.pointerButton(button, down: false, x: x, y: y, clicks: 1))
+    case .scroll(let dx, let dy, let precise):
+      // Positive dy scrolls down here; Remote's (a Mac's) moves the content down. A notch is a line, a precision
+      // touchpad's step (a fraction of one) points, as RemoteViewerWindows sends them.
+      let scale = precise ? 40.0 : 1
+      send(.scroll(dx: Float(-dx * scale), dy: Float(-dy * scale), continuous: precise, phase: .none))
+    case .keyDown(let virtualKey, let extended, _):
+      guard let usage = ViewerWindow.usage(vk: virtualKey, extended: extended) else {
+        // Its character follows (`.character`).
+        keys.charsAsText = true
+        return false
+      }
+      keys.charsAsText = false
+      keys.usages.insert(usage)
+      send(.key(usage: usage, down: true, modifiers: ViewerWindow.heldModifiers()))
+    case .keyUp(let virtualKey, let extended):
+      guard let usage = ViewerWindow.usage(vk: virtualKey, extended: extended) else { return false }
+      keys.usages.remove(usage)
+      send(.key(usage: usage, down: false, modifiers: ViewerWindow.heldModifiers()))
+    case .character(let text):
+      guard keys.charsAsText, !text.unicodeScalars.contains(where: { $0.value < 0x20 }) else { return false }
+      send(.text(text))
+    case .focusLost:
+      for usage in keys.usages { send(.key(usage: usage, down: false, modifiers: [])) }
+      keys.usages.removeAll()
+    }
+    return true
+  }
+  #endif
 }
 #endif
