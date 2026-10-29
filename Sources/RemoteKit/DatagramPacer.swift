@@ -16,6 +16,8 @@ final class DatagramPacer: @unchecked Sendable {
   private var bytesPerSecond: Double = 1
   private var running = true
   private let maxDelay = 0.05
+  /// The most of an overslept wait made up for at once (20 ms); a longer gap (an empty queue) starts afresh.
+  private static let maxCatchUp: UInt64 = 20_000_000
 
   init(send: @escaping @Sendable (Data) -> Void) {
     self.send = send
@@ -64,8 +66,14 @@ final class DatagramPacer: @unchecked Sendable {
       while running && head == queue.count { condition.wait() }
       guard running else { condition.unlock(); return }
       // Slots of about half a millisecond: a few datagrams each, so the thread wakes at most ~2000 times a second.
+      // A sleep that overshoots goes into the next slot, up to `maxCatchUp` of it, instead of being lost: Windows
+      // wakes a sleeping thread every 1–16 ms, which held the pacer to one slot per wake-up, ~400 KB/s, too slow for
+      // a keyframe to reach a viewer before it gave up on the frame (2026-10-29).
       let rate = bytesPerSecond
-      let slotBytes = max(1200.0, rate * 0.0005)
+      let now = DispatchTime.now().uptimeNanoseconds
+      if now > next + Self.maxCatchUp { next = now }
+      let late = Double(now > next ? now - next : 0) / 1_000_000_000
+      let slotBytes = max(1200.0, rate * (0.0005 + late))
       var batch: [Data] = []
       var batchBytes = 0
       while head < queue.count, batch.isEmpty || Double(batchBytes + queue[head].count) <= slotBytes {
@@ -80,8 +88,7 @@ final class DatagramPacer: @unchecked Sendable {
       }
       condition.unlock()
 
-      let now = DispatchTime.now().uptimeNanoseconds
-      if next > now { Self.sleep(nanoseconds: next - now) } else { next = now }
+      if next > now { Self.sleep(nanoseconds: next - now) }
       for packet in batch { send(packet) }
       next += UInt64(Double(batchBytes) / rate * 1_000_000_000)
     }
