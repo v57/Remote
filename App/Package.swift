@@ -13,13 +13,17 @@ func v57(_ name: String) -> Package.Dependency {
     ? .package(url: "https://github.com/v57/\(name).git", branch: "main") : .package(path: "../../\(name)")
 }
 
+/// This repository's kits, the package at "..": SwiftPM names a path dependency after its folder, which is Remote in
+/// the main checkout and the worktree's own name in a worktree.
+let kits = String(Context.packageDirectory.split(whereSeparator: { $0 == "/" || $0 == "\\" }).dropLast().last ?? "Remote")
+
 /// The apps' settings (as their Xcode targets had them).
 let app: [SwiftSetting] = [
   .swiftLanguageMode(.v6), .defaultIsolation(MainActor.self), .enableUpcomingFeature("ApproachableConcurrency"),
   .enableUpcomingFeature("MemberImportVisibility"),
 ]
 let appDependencies: [Target.Dependency] = [
-  .product(name: "RemoteUI", package: "Remote"), .product(name: "ComponentKit", package: "Component"),
+  .product(name: "RemoteUI", package: kits), .product(name: "ComponentKit", package: "Component"),
 ]
 
 let package = Package(
