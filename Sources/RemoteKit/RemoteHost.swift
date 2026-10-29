@@ -386,7 +386,7 @@ public final class RemoteHost: @unchecked Sendable {
     }
 
     private func start(_ source: any CaptureSource, _ settings: CaptureSettings) {
-      Task {
+      Task { [self] in
         do {
           try await source.start(settings) { [weak self] frame in self?.encode(frame) }
         } catch {
