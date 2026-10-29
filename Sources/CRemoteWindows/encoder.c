@@ -27,6 +27,9 @@ struct RWEncoder {
   int32_t width, height, fps;
   int providesSamples;
   DWORD outputSize;
+  /// A frame the encoder hands over in pieces (MFT_OUTPUT_DATA_BUFFER_INCOMPLETE), joined before it goes out.
+  BYTE *pending;
+  DWORD pendingLength, pendingCapacity;
 };
 
 static void InitializeThread(void) {
@@ -116,7 +119,10 @@ RWEncoder *rw_encoder_create(int32_t width, int32_t height, int32_t fps, int32_t
   MFT_OUTPUT_STREAM_INFO info = {0};
   IMFTransform_GetOutputStreamInfo(e->transform, 0, &info);
   e->providesSamples = (info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
-  e->outputSize = info.cbSize ? info.cbSize : (DWORD)(width * height * 2);
+  // cbSize is a hint (512 KB for the software encoder), which a keyframe of a busy desktop outgrows: room for a raw
+  // picture, so a frame comes in one piece (Drain still joins pieces).
+  DWORD picture = (DWORD)(width * height * 3 / 2);
+  e->outputSize = info.cbSize > picture ? info.cbSize : picture;
   IMFTransform_ProcessMessage(e->transform, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
   IMFTransform_ProcessMessage(e->transform, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
   *status = 0;
@@ -163,11 +169,33 @@ static void Drain(RWEncoder *e, RWEncodedFn encoded, void *context) {
       BYTE *data = NULL;
       DWORD length = 0;
       if (SUCCEEDED(IMFMediaBuffer_Lock(contiguous, &data, NULL, &length))) {
-        UINT32 clean = 0;
-        IMFSample_GetUINT32(result, &MFSampleExtension_CleanPoint, &clean);
-        LONGLONG time = 0;
-        IMFSample_GetSampleTime(result, &time);
-        encoded(context, data, length, (int32_t)clean, time);
+        if ((out.dwStatus & MFT_OUTPUT_DATA_BUFFER_INCOMPLETE) || e->pendingLength) {
+          // Part of a frame: kept until its last piece.
+          if (e->pendingLength + length > e->pendingCapacity) {
+            DWORD capacity = (e->pendingLength + length) * 2;
+            BYTE *grown = realloc(e->pending, capacity);
+            if (grown) {
+              e->pending = grown;
+              e->pendingCapacity = capacity;
+            }
+          }
+          if (e->pendingLength + length <= e->pendingCapacity) {
+            memcpy(e->pending + e->pendingLength, data, length);
+            e->pendingLength += length;
+          }
+        }
+        if (!(out.dwStatus & MFT_OUTPUT_DATA_BUFFER_INCOMPLETE)) {
+          UINT32 clean = 0;
+          IMFSample_GetUINT32(result, &MFSampleExtension_CleanPoint, &clean);
+          LONGLONG time = 0;
+          IMFSample_GetSampleTime(result, &time);
+          if (e->pendingLength) {
+            encoded(context, e->pending, e->pendingLength, (int32_t)clean, time);
+            e->pendingLength = 0;
+          } else {
+            encoded(context, data, length, (int32_t)clean, time);
+          }
+        }
         IMFMediaBuffer_Unlock(contiguous);
       }
       IMFMediaBuffer_Release(contiguous);
@@ -218,6 +246,7 @@ void rw_encoder_destroy(RWEncoder *e) {
   if (!e) return;
   if (e->codec) ICodecAPI_Release(e->codec);
   if (e->transform) IMFTransform_Release(e->transform);
+  free(e->pending);
   free(e);
 }
 #endif
