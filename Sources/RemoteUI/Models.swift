@@ -228,6 +228,9 @@ public final class HostController {
     /// Viewers pick windows, each its own stream; a new one starts with the frontmost window.
     case anyWindow = "Any window"
     case testPattern = "Test pattern"
+    /// A small app drawn in pixels with an animation and sounds, for trying the agent tools (remote-cli `shot`,
+    /// `capture`) without permissions.
+    case demo = "Demo app"
     public var id: String { rawValue }
   }
 
@@ -263,6 +266,10 @@ public final class HostController {
   /// too; off (the default), input reaches the window in the background without disturbing whoever uses this Mac,
   /// web pages' clicks through Accessibility.
   public var controlsLikeLocalMouse = false
+  /// A token agents (remote-cli `--token`) connect with instead of pairing, so a rebuilt CLI needs no approval.
+  public var agentToken: String?
+  /// Let approved viewers launch and quit apps, read their output and use the clipboard (remote-cli `launch`, …).
+  public var hostTools = false
 
   private var host: RemoteHost?
   private var listener: QUICListener?
@@ -284,7 +291,7 @@ public final class HostController {
     error = nil
     do {
       let identity = try Device.identity()
-      let useTestPattern = source == .testPattern
+      let useTestPattern = source == .testPattern || source == .demo
       if !useTestPattern, !DisplayInjector.isTrusted(prompt: true) {
         error = "Allow Remote in Privacy & Security › Accessibility so viewers can control this Mac."
       }
@@ -311,12 +318,15 @@ public final class HostController {
           var configuration = RemoteHost.Configuration(deviceName: Device.name, fingerprint: identity.fingerprint)
           if let bitrate { configuration.bitrate = bitrate }
           configuration.scalesResolution = scalesResolution
+          configuration.agentToken = agentToken
+          configuration.hostTools = hostTools
           return configuration
         }(),
         trust: trust, injector: injector,
         makeSource: {
           switch source {
           case .testPattern: stress ? SyntheticSource(width: 2560, height: 1600, noise: true) : SyntheticSource()
+          case .demo: DemoSource()
           case .display: ScreenCaptureSource()
           case .window: WindowCaptureSource(window: window!, placement: placement)
           case .anyWindow:

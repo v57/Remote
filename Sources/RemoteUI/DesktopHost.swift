@@ -26,6 +26,7 @@ public final class HostController {
     case anyWindow = "Any window"
     /// Apple platforms only (the pattern is drawn with Core Video).
     case testPattern = "Test pattern"
+    case demo = "Demo app"
     public var id: String { rawValue }
     public static var allCases: [Source] { [.display, .window, .anyWindow] }
   }
@@ -56,6 +57,8 @@ public final class HostController {
   public var loopbackOnly = false
   public var scalesResolution = false
   public var controlsLikeLocalMouse = true
+  public var agentToken: String?
+  public var hostTools = false
 
   private var host: RemoteHost?
   private var listener: (any Listener)?
@@ -77,8 +80,8 @@ public final class HostController {
       let identity = try NativeRemote.identity()
       let makeSource: @Sendable () -> any CaptureSource
       switch source {
-      case .testPattern:
-        error = "The test pattern is shared from a Mac."
+      case .testPattern, .demo:
+        error = "The \(source == .demo ? "demo app" : "test pattern") is shared from a Mac."
         return
       case .display:
         makeSource = { NativeRemote.displaySource() }
@@ -96,9 +99,11 @@ public final class HostController {
           return
         }
       }
-      let configuration = RemoteHost.Configuration(
+      var configuration = RemoteHost.Configuration(
         deviceName: Device.name, fingerprint: identity.fingerprint, codecs: [.h264], bitrate: bitrate ?? 8_000_000,
         fps: 30, maxDimension: 1920, scalesResolution: false)
+      configuration.agentToken = agentToken
+      configuration.hostTools = hostTools
       let host = RemoteHost(
         configuration: configuration, trust: trust, injector: NativeRemote.injector(), makeSource: makeSource,
         makeEncoder: NativeRemote.makeEncoder)

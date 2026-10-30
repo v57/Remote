@@ -2,7 +2,8 @@ import Foundation
 import RemoteUI
 
 /// Debug builds take launch arguments for runs without clicking:
-/// `-RemoteShare display|test|stress|window|windows` starts sharing (`windows`: viewers pick windows, each its own
+/// `-RemoteShare display|test|stress|demo|window|windows` starts sharing (`demo`: a small app drawn in pixels for
+/// the agent tools) (`windows`: viewers pick windows, each its own
 /// stream) (the test pattern needs no permission; `stress` is the
 /// pattern at 2560×1600 with moving noise, which keeps the stream at its bitrate cap); with `window`,
 /// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|hidden` where it goes,
@@ -11,7 +12,9 @@ import RemoteUI
 /// `-RemotePort <port>` listens there instead of 47990 (a second host beside another),
 /// `-RemoteBitrate <bits per second>` caps the stream's bitrate and `-RemoteScaling NO` keeps the full resolution
 /// however low it goes (to compare with a smaller picture upscaled on the viewer), `-RemoteLocalMouse YES` focuses a
-/// shared window and moves the pointer for its input instead of sending it in the background.
+/// shared window and moves the pointer for its input instead of sending it in the background,
+/// `-RemoteAgentToken <token>` lets remote-cli `--token` in without pairing and `-RemoteHostTools YES` allows its
+/// launch, quit, logs and clipboard commands.
 enum DebugLaunch {
   static func apply(host: HostController, connect: (DiscoveredHost) -> Void) {
     #if DEBUG
@@ -29,10 +32,13 @@ enum DebugLaunch {
     if defaults.object(forKey: "RemoteLocalMouse") != nil {
       host.controlsLikeLocalMouse = defaults.bool(forKey: "RemoteLocalMouse")
     }
+    host.agentToken = defaults.string(forKey: "RemoteAgentToken")
+    host.hostTools = defaults.bool(forKey: "RemoteHostTools")
     if let share = defaults.string(forKey: "RemoteShare") {
       host.source =
         switch share {
         case "test", "stress": .testPattern
+        case "demo": .demo
         case "window": .window
         case "windows": .anyWindow
         default: .display
