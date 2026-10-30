@@ -24,10 +24,46 @@ extension GDICaptureSource {
 }
 
 extension GDICaptureSource {
+  /// The shared window's elements when its app runs on v57's SwiftUI with its element channel on (`launch` turns
+  /// it on); nil for other apps and the whole screen (UI Automation isn't read yet).
+  public func elements() -> [UIElement]? {
+    guard let window else { return nil }
+    var pid: DWORD = 0
+    GetWindowThreadProcessId(window, &pid)
+    guard pid != 0, let data = SwiftUIChannel.ask(pid: pid) else { return nil }
+    return SwiftUIElements.elements(
+      from: data, windowID: UInt64(UInt(bitPattern: window)), title: WindowsWindows.title(of: window))
+  }
+
   /// Resizes the shared window (the host is DPI aware, so pixels are its points); the whole screen can't be.
   public func resize(width: Double, height: Double) async -> Bool {
     guard let window else { return false }
     return rw_window_resize(UnsafeMutableRawPointer(window), Int32(width.rounded()), Int32(height.rounded())) != 0
+  }
+}
+
+/// A SwiftUI app's element channel: its named pipe, open to this user.
+enum SwiftUIChannel {
+  static func ask(pid: DWORD) -> Data? {
+    let name = Array("\\\\.\\pipe\\swiftui-inspect-\(pid)".utf16) + [0]
+    var pipe = CreateFileW(name, DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), 0, nil)
+    if pipe == INVALID_HANDLE_VALUE, GetLastError() == DWORD(ERROR_PIPE_BUSY), WaitNamedPipeW(name, 2000) {
+      pipe = CreateFileW(name, DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), 0, nil)
+    }
+    guard let pipe, pipe != INVALID_HANDLE_VALUE else { return nil }
+    defer { CloseHandle(pipe) }
+    let request = Array("elements\n".utf8)
+    var written: DWORD = 0
+    guard WriteFile(pipe, request, DWORD(request.count), &written, nil) else { return nil }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 65536)
+    while true {
+      var read: DWORD = 0
+      guard ReadFile(pipe, &buffer, DWORD(buffer.count), &read, nil), read > 0 else { break }
+      data.append(contentsOf: buffer[0..<Int(read)])
+      if buffer[Int(read) - 1] == 0x0A { break }  // the answer is one line
+    }
+    return data.isEmpty ? nil : data
   }
 }
 

@@ -192,7 +192,7 @@ public struct Space: Sendable {
 extension UIElement {
   static let interactiveRoles: Set<String> = [
     "button", "checkbox", "radio", "link", "textfield", "menuitem", "popup", "tab", "slider", "switch", "combobox",
-    "menubutton", "segment", "toggle", "cell",
+    "menubutton", "segment", "toggle", "cell", "securefield", "searchfield", "datepicker", "colorwell", "menu",
   ]
 }
 

@@ -92,6 +92,13 @@ final class JobRunner: @unchecked Sendable {
 
   private func perform(_ job: Job) async throws -> ([String], [(String, Data)]) {
     guard let session, let source = session.jobSource else { throw Failed("not streaming") }
+    // A window just picked has no size until its first grab (a polled source starts over on every pick).
+    switch job {
+    case .launch, .quit, .logs, .clipboard: break
+    default:
+      let deadline = Clock.now() + 2_000_000
+      while source.geometry == nil, Clock.now() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    }
     switch job {
     case .elements:
       guard let elements = source.elements() else { throw Failed("this host doesn't list elements for \(source.name)") }

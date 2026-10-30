@@ -1,4 +1,5 @@
 import Foundation
+import RemoteCore
 import RemoteInspect
 
 /// The jobs that reach past the shared content into the host: starting and quitting the app under test, its output,
@@ -48,6 +49,8 @@ enum HostTools {
     guard let executable = executable(app) else { throw JobRunner.Failed("no program \(app) here or in PATH") }
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
+    // Apps on v57's SwiftUI open their element channel, so `elements` and element points work for them.
+    process.environment = ProcessInfo.processInfo.environment.merging(SwiftUIElements.environment) { _, new in new }
     let handle = try FileHandle(forWritingTo: log)
     process.standardOutput = handle
     process.standardError = handle

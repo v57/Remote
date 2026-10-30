@@ -51,3 +51,17 @@ import Testing
     #expect(clock.stamp(frames: 480, rate: 48_000, now: 1_530_000) == 1_520_000)
   }
 }
+
+@Suite struct SwiftUIElementsTests {
+  @Test func picksTheSharedWindow() {
+    let answer = """
+      {"windows":[{"title":"Settings","id":7,"width":400,"height":300,"scale":1,"elements":[]},
+      {"title":"Gallery","id":42,"width":800,"height":600,"scale":2,"elements":[{"role":"button","label":"Save",\
+      "value":"","x":100,"y":40,"width":80,"height":30,"depth":0,"enabled":true}]}]}
+      """
+    let elements = SwiftUIElements.elements(from: Data(answer.utf8), windowID: 42, title: nil, pixelScale: 2)
+    #expect(elements == [UIElement(role: "button", label: "Save", x: 50, y: 20, width: 40, height: 15)])
+    #expect(SwiftUIElements.elements(from: Data(answer.utf8), windowID: 9, title: "Settings")?.isEmpty == true)
+    #expect(SwiftUIElements.elements(from: Data(answer.utf8), windowID: 9, title: "Other") == nil)
+  }
+}
