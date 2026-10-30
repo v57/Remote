@@ -101,6 +101,9 @@ public struct CaptureReport {
       }
     }
 
+    var summaryMotion: CaptureSummary.MotionSummary?
+    var summarySounds: [CaptureSummary.Sound] = []
+    var summaryGaps: [Double] = []
     // Facts.
     let firstChange = (beforeIndex + 1..<times.count).first { !store.same(beforeIndex, $0, in: area) }
     var settled: Int?
@@ -169,12 +172,14 @@ public struct CaptureReport {
       // Gaps between changes while it moved: hitches show as long ones.
       if let settled, settled > firstChange {
         let gaps = (firstChange + 1...settled).map { Double(times[$0] - times[$0 - 1]) / 1000 }
+        summaryGaps = gaps
         report.lines.append("frame gaps: " + gapSummary(gaps, starts: (firstChange + 1...settled).map { rel(times[$0]) }))
       }
       let through = settled ?? lastIndex
       let moving = store.movingPart(from: beforeIndex + 1, through: through, in: area) ?? area
       if let motion = Motion.analyze(store: store, area: moving, from: beforeIndex, through: through, t0: t0, scale: input.scale) {
         var line = motion.line
+        summaryMotion = CaptureSummary.MotionSummary(motion, area: moving, scale: input.scale)
         if moving != area {
           let s = input.scale
           line += " (the part at \(PointRect(x: Double(moving.x) / s, y: Double(moving.y) / s, width: Double(moving.width) / s, height: Double(moving.height) / s)))"
@@ -197,6 +202,7 @@ public struct CaptureReport {
     if options.audio {
       if let clip = input.audio, clip.frameCount > 0 {
         let analysis = AudioAnalysis(clip: clip, t0: t0)
+        summarySounds = analysis.onsets.map { .init(time: Double($0.time) / 1000, hz: $0.frequency, db: $0.peakDB) }
         let visual = VisualEvents(
           firstChange: firstChange.map { rel(times[$0]) }, settled: settled.map { rel(times[$0]) },
           starts: Self.motionStarts(store: store, area: area, from: beforeIndex + 1, t0: t0))
@@ -215,6 +221,19 @@ public struct CaptureReport {
         report.lines.append("audio: none arrived\(input.audioSource == nil ? " (this host captures no sound for this content)" : "")")
       }
     }
+    let s = input.scale
+    let summary = CaptureSummary(
+      fps: options.fps, changesOnly: options.changesOnly, span: Double(span) / 1000,
+      region: PointRect(x: Double(area.x) / s, y: Double(area.y) / s, width: Double(area.width) / s, height: Double(area.height) / s),
+      scale: s, trigger: input.trigger,
+      cells: merged.enumerated().map { n, c in
+        .init(time: Double(c.isBefore ? min(c.time, 0) : c.time) / 1000, before: c.isBefore, frame: options.frames ? "frame-\(n).png" : nil)
+      },
+      firstChange: firstChange.map { Double(rel(times[$0])) / 1000 }, settled: settled.map { Double(rel(times[$0])) / 1000 },
+      stillMoving: stillMoving, gaps: summaryGaps, motion: summaryMotion, sounds: summarySounds)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    if let json = try? encoder.encode(summary) { report.parts.append(("capture.json", json)) }
     return report
   }
 
@@ -260,4 +279,66 @@ public struct VisualEvents {
   public var firstChange: Int64?
   public var settled: Int64?
   public var starts: [Int64]
+}
+
+/// A capture's facts as data (its `capture.json` part), so two captures can be compared later on the viewer's side:
+/// times in milliseconds from t = 0, places in points.
+public struct CaptureSummary: Codable, Sendable {
+  public struct Cell: Codable, Sendable {
+    public var time: Double
+    public var before: Bool
+    /// The cell's picture among the parts (`frames`).
+    public var frame: String?
+  }
+  public struct MotionSummary: Codable, Sendable {
+    /// "move" or "change".
+    public var kind: String
+    public var dx: Double
+    public var dy: Double
+    /// The part that moved.
+    public var part: PointRect
+    /// (time, progress) pairs.
+    public var samples: [[Double]]
+    public var curve: String?
+    public var curveStart: Double?
+    public var error: Double?
+
+    init(_ motion: Motion, area: Rect, scale: Double) {
+      switch motion.kind {
+      case .move(let dx, let dy):
+        kind = "move"
+        self.dx = dx / scale
+        self.dy = dy / scale
+      case .change:
+        kind = "change"
+        dx = 0
+        dy = 0
+      }
+      part = PointRect(
+        x: Double(area.x) / scale, y: Double(area.y) / scale, width: Double(area.width) / scale,
+        height: Double(area.height) / scale)
+      samples = motion.samples.map { [Double($0.time) / 1000, $0.progress] }
+      curve = motion.fit?.curve.description
+      curveStart = motion.fit.map { Double($0.start) / 1000 }
+      error = motion.fit?.error
+    }
+  }
+  public struct Sound: Codable, Sendable {
+    public var time: Double
+    public var hz: Double
+    public var db: Double
+  }
+  public var fps: Int
+  public var changesOnly: Bool
+  public var span: Double
+  public var region: PointRect
+  public var scale: Double
+  public var trigger: String?
+  public var cells: [Cell]
+  public var firstChange: Double?
+  public var settled: Double?
+  public var stillMoving: Bool
+  public var gaps: [Double]
+  public var motion: MotionSummary?
+  public var sounds: [Sound]
 }

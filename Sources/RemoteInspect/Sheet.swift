@@ -109,8 +109,9 @@ public enum Sheet {
   public static func fit(_ picture: Bitmap, preferred: Double = 1, maxSide limit: Int? = nil) -> (Bitmap, Double) {
     var s = preferred
     let longest = Double(max(picture.width, picture.height))
-    s = min(s, Double(min(limit ?? maxSide, maxSide)) / longest)
-    s = min(s, sqrt(Double(maxArea) / Double(max(picture.width * picture.height, 1))))
+    // A limit beyond the agent's (`max 4000`, for measuring) is the caller's choice.
+    s = min(s, Double(limit ?? maxSide) / longest)
+    if limit == nil || limit! <= maxSide { s = min(s, sqrt(Double(maxArea) / Double(max(picture.width * picture.height, 1)))) }
     if abs(s - 1) < 0.001 { return (picture, 1) }
     return (picture.scaled(by: s), s)
   }
