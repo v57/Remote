@@ -426,7 +426,7 @@ final class JobRunner: @unchecked Sendable {
     input.trigger = triggerLine.map { $0.replacingOccurrences(of: "ok ", with: "") }.map { line in
       line.components(separatedBy: " (content").first ?? line
     }
-    input.audio = AudioClip(chunks: audio.chunks)
+    input.audio = AudioClip(chunks: audio.chunks, from: started, through: end)
     input.audioSource = inspection.audioSource
     input.outputLatency = inspection.outputLatency
     var report = CaptureReport.make(input)

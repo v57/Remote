@@ -24,10 +24,11 @@ enum HostTools {
     return dir
   }
 
-  /// The name an app is known by: `Remote Test` for `/path/Remote Test.app`.
+  /// The name an app is known by: `Remote Test` for `/path/Remote Test.app`, `Target` for `C:\dev\Target.exe`.
   static func name(_ app: String) -> String {
-    let last = (app as NSString).lastPathComponent
-    return last.hasSuffix(".app") ? String(last.dropLast(4)) : last
+    let last = app.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? app
+    for suffix in [".app", ".exe", ".EXE"] where last.hasSuffix(suffix) { return String(last.dropLast(4)) }
+    return last
   }
 
   static func launch(_ app: String, _ arguments: [String]) throws -> String {

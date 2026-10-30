@@ -23,11 +23,21 @@ extension GDICaptureSource {
   }
 }
 
-/// The default output's sound through WASAPI loopback, stamped when each chunk arrives.
+extension GDICaptureSource {
+  /// Resizes the shared window (the host is DPI aware, so pixels are its points); the whole screen can't be.
+  public func resize(width: Double, height: Double) async -> Bool {
+    guard let window else { return false }
+    return rw_window_resize(UnsafeMutableRawPointer(window), Int32(width.rounded()), Int32(height.rounded())) != 0
+  }
+}
+
+/// The default output's sound through WASAPI loopback, chunks back to back on the clock (`AudioClock`).
 enum WindowsAudio {
   static let source = PolledInspection.Audio(name: "the PC's sound (the default output)") { onAudio in
-    final class Box: Sendable {
+    /// Called only from the audio thread, so the clock needs no lock.
+    final class Box: @unchecked Sendable {
       let onAudio: @Sendable (AudioChunk) -> Void
+      var clock = AudioClock()
       init(_ onAudio: @escaping @Sendable (AudioChunk) -> Void) { self.onAudio = onAudio }
     }
     let box = Unmanaged.passRetained(Box(onAudio))
@@ -36,12 +46,11 @@ enum WindowsAudio {
         { context, samples, frames, channels, rate in
           guard let context, let samples else { return }
           let box = Unmanaged<Box>.fromOpaque(context).takeUnretainedValue()
-          let now = Clock.now()
-          let length = UInt64(Double(frames) / Double(rate) * 1_000_000)
+          let time = box.clock.stamp(frames: Int(frames), rate: Double(rate))
           box.onAudio(
             AudioChunk(
               samples: Array(UnsafeBufferPointer(start: samples, count: Int(frames * channels))),
-              channels: Int(channels), sampleRate: Double(rate), time: now - min(length, now)))
+              channels: Int(channels), sampleRate: Double(rate), time: time))
         }, box.toOpaque())
     else {
       box.release()

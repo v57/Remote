@@ -39,14 +39,17 @@ final class X11Display: @unchecked Sendable {
   deinit { if let connection { rl_display_close(connection) } }
 }
 
-/// The desktop's sound from the default output's monitor (PulseAudio or PipeWire), stamped when each chunk arrives.
+/// The desktop's sound from the default output's monitor (PulseAudio or PipeWire), chunks back to back on the clock
+/// (`AudioClock`).
 enum LinuxAudio {
   /// Whether libpulse-simple can be loaded here.
   static let available = dlopen("libpulse-simple.so.0", RTLD_NOW | RTLD_LOCAL) != nil
 
   static let source = PolledInspection.Audio(name: "the desktop's sound (the default output)") { onAudio in
-    final class Box: Sendable {
+    /// Called only from the audio thread, so the clock needs no lock.
+    final class Box: @unchecked Sendable {
       let onAudio: @Sendable (AudioChunk) -> Void
+      var clock = AudioClock()
       init(_ onAudio: @escaping @Sendable (AudioChunk) -> Void) { self.onAudio = onAudio }
     }
     let box = Unmanaged.passRetained(Box(onAudio))
@@ -56,12 +59,11 @@ enum LinuxAudio {
           guard let context, let samples else { return }
           let box = Unmanaged<Box>.fromOpaque(context).takeUnretainedValue()
           let count = Int(frames * channels)
-          let now = Clock.now()
-          let length = UInt64(Double(frames) / Double(rate) * 1_000_000)
+          let time = box.clock.stamp(frames: Int(frames), rate: Double(rate))
           box.onAudio(
             AudioChunk(
               samples: Array(UnsafeBufferPointer(start: samples, count: count)), channels: Int(channels),
-              sampleRate: Double(rate), time: now - min(length, now)))
+              sampleRate: Double(rate), time: time))
         }, box.toOpaque())
     else {
       box.release()

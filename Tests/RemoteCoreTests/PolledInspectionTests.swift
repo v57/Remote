@@ -37,4 +37,17 @@ import Testing
     await inspection.stop()
     #expect(frames.lock.withLock { frames.seen } == [0, 255])
   }
+
+  @Test func burstsOfSoundLineUp() {
+    var clock = AudioClock()
+    // Three 10 ms chunks read at once at 1.000 s, then more: back to back from the first.
+    let first = clock.stamp(frames: 480, rate: 48_000, now: 1_000_000)
+    #expect(first == 990_000)
+    #expect(clock.stamp(frames: 480, rate: 48_000, now: 1_000_000) == 1_000_000)
+    #expect(clock.stamp(frames: 480, rate: 48_000, now: 1_000_000) == 1_010_000)
+    #expect(clock.stamp(frames: 480, rate: 48_000, now: 1_010_000) == 1_020_000)
+    #expect(clock.stamp(frames: 480, rate: 48_000, now: 1_040_000) == 1_030_000)
+    // After half a second of nothing (a silent loopback), it starts from the arrival again.
+    #expect(clock.stamp(frames: 480, rate: 48_000, now: 1_530_000) == 1_520_000)
+  }
 }

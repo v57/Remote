@@ -183,6 +183,18 @@ func area(_ text: String, _ space: Space) throws -> PointRect? {
     #expect(analysis.clipped == 0)
   }
 
+  /// A loopback delivers nothing until something plays: the first chunk starts with the beep.
+  @Test func aSoundAtTheFirstSampleCountsWithPadding() {
+    let whole = clip()
+    let fromBeep = Array(whole.samples[Int(0.05 * 48_000)...])
+    let chunk = AudioChunk(samples: fromBeep, channels: 1, sampleRate: 48_000, time: 1_050_000)
+    let padded = AudioClip(chunks: [chunk], from: 1_000_000, through: 1_600_000)!
+    #expect(padded.start == 1_000_000)
+    let analysis = AudioAnalysis(clip: padded, t0: 1_000_000)
+    #expect(analysis.onsets.count == 2)
+    #expect(abs(Double(analysis.onsets.first?.time ?? 0) - 50_000) < 2_000)
+  }
+
   @Test func wavHasItsHeader() {
     let wav = clip().wav()
     #expect(wav.prefix(4) == Data("RIFF".utf8))

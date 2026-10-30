@@ -99,6 +99,8 @@ void rw_bgra_to_nv12(const uint8_t *bgra, int32_t stride, int32_t sourceWidth, i
 uint8_t *rw_capture(void *window, int32_t *width, int32_t *height, int32_t *stride);
 /// The visible part of a window in screen pixels (without the invisible resize borders); 0 if it's gone.
 int32_t rw_window_bounds(void *window, int32_t *x, int32_t *y, int32_t *width, int32_t *height);
+/// Resizes a window so its visible part is `width`×`height` pixels; 1 when it is, 0 when the app kept another size.
+int32_t rw_window_resize(void *window, int32_t width, int32_t height);
 void rw_free(void *pointer);
 
 // MARK: Sound (WASAPI loopback)

@@ -24,6 +24,20 @@ int32_t rw_window_bounds(void *windowHandle, int32_t *x, int32_t *y, int32_t *wi
   return 1;
 }
 
+int32_t rw_window_resize(void *windowHandle, int32_t width, int32_t height) {
+  HWND window = (HWND)windowHandle;
+  RECT outer;
+  int32_t x, y, w, h;
+  if (!GetWindowRect(window, &outer) || !rw_window_bounds(window, &x, &y, &w, &h)) return 0;
+  // The invisible resize borders count in SetWindowPos's size but not in what shows.
+  int32_t extraW = (outer.right - outer.left) - w;
+  int32_t extraH = (outer.bottom - outer.top) - h;
+  if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
+  if (!SetWindowPos(window, NULL, 0, 0, width + extraW, height + extraH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+    return 0;
+  return rw_window_bounds(window, &x, &y, &w, &h) && w == width && h == height;
+}
+
 uint8_t *rw_capture(void *windowHandle, int32_t *width, int32_t *height, int32_t *stride) {
   HWND window = (HWND)windowHandle;
   int x = 0, y = 0, w, h;

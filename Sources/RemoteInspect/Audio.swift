@@ -15,23 +15,26 @@ public struct AudioClip: Sendable {
     self.start = start
   }
 
-  /// The chunks laid out on their times.
-  public init?(chunks: [AudioChunk]) {
+  /// The chunks laid out on their times, with silence from `from` and through `through` where no chunk is: a
+  /// loopback delivers nothing while nothing plays, so a sound at the capture's start still has quiet before it.
+  public init?(chunks: [AudioChunk], from: UInt64? = nil, through: UInt64? = nil) {
     let sorted = chunks.sorted { $0.time < $1.time }
     guard let first = sorted.first else { return nil }
     let channels = max(first.channels, 1)
     let rate = first.sampleRate
+    let start = min(first.time, from ?? first.time)
     let lastEnd = sorted.map { $0.time + UInt64(Double($0.samples.count / max($0.channels, 1)) / rate * 1_000_000) }.max()!
-    let frames = Int(Double(lastEnd - first.time) / 1_000_000 * rate) + 1
+    let end = max(lastEnd, through ?? lastEnd)
+    let frames = Int(Double(end - start) / 1_000_000 * rate) + 1
     guard frames > 0, frames < Int(rate * 120) else { return nil }
     var out = [Float](repeating: 0, count: frames * channels)
     for chunk in sorted where chunk.channels == channels {
-      let offset = Int((Double(chunk.time - first.time) / 1_000_000 * rate).rounded())
+      let offset = Int((Double(chunk.time - start) / 1_000_000 * rate).rounded())
       for i in 0..<min(chunk.samples.count, out.count - offset * channels) where offset * channels + i >= 0 {
         out[offset * channels + i] = chunk.samples[i]
       }
     }
-    self.init(samples: out, channels: channels, sampleRate: rate, start: first.time)
+    self.init(samples: out, channels: channels, sampleRate: rate, start: start)
   }
 
   public var frameCount: Int { samples.count / channels }

@@ -84,3 +84,23 @@ public final class PolledInspection: InspectionSource, @unchecked Sendable {
     }
   }
 }
+
+/// Times for sound that arrives in bursts (several chunks read at once, nothing at all while a loopback is silent):
+/// each chunk follows the last one sample for sample, and the stream starts over from the time of arrival only after
+/// a pause, so overlapping arrival stamps never put two chunks on the same moment.
+public struct AudioClock: Sendable {
+  private var next: UInt64?
+  public init() {}
+
+  /// When a chunk of `frames` that arrived at `now` started.
+  public mutating func stamp(frames: Int, rate: Double, now: UInt64 = Clock.now()) -> UInt64 {
+    let length = UInt64(Double(frames) / rate * 1_000_000)
+    let arrived = now - min(length, now)
+    var start = next ?? arrived
+    // Arrived well after where the stream was (a pause), or the stream ran far ahead of arrivals: start over. Within
+    // a burst the stamps run ahead of the arrival by up to the burst's length, which keeps them in order.
+    if arrived > start + 40_000 || start + length > now + 50_000 { start = arrived }
+    next = start + length
+    return start
+  }
+}
