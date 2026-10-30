@@ -29,8 +29,12 @@ var targets: [Target] = [
   .target(name: "RemoteMacPrivate", exclude: isApple ? ["Stub.c"] : ["RemoteMacPrivate.m"]),
   .target(name: "RemoteCore", dependencies: ["RemoteFECKernel"], swiftSettings: library),
   .target(name: "RemoteTransport", dependencies: ["RemoteCore"], swiftSettings: library),
+  // The agent tools' pictures and sounds (Ideas/Remote Agents.md): sheets, crops, comparisons, timelines, PNG, the
+  // job language. Pure Swift, so every host runs it.
+  .target(name: "RemoteInspect", dependencies: ["RemoteCore"], swiftSettings: library),
   .target(
-    name: "RemoteCapture", dependencies: ["RemoteCore", .target(name: "RemoteMacPrivate", condition: apple)],
+    name: "RemoteCapture",
+    dependencies: ["RemoteCore", "RemoteInspect", .target(name: "RemoteMacPrivate", condition: apple)],
     swiftSettings: library),
   .target(name: "RemoteCodec", dependencies: ["RemoteCore"], swiftSettings: library),
   .target(
@@ -38,13 +42,15 @@ var targets: [Target] = [
     swiftSettings: library),
   .target(
     name: "RemoteKit",
-    dependencies: ["RemoteCore", "RemoteTransport", "RemoteCapture", "RemoteCodec", "RemoteInput"],
+    dependencies: ["RemoteCore", "RemoteTransport", "RemoteCapture", "RemoteCodec", "RemoteInput", "RemoteInspect"],
     swiftSettings: library),
   .testTarget(name: "RemoteCoreTests", dependencies: ["RemoteCore"], swiftSettings: library),
+  .testTarget(name: "RemoteInspectTests", dependencies: ["RemoteInspect"], swiftSettings: library),
 ]
 var products: [Product] = [
   .library(name: "RemoteCore", targets: ["RemoteCore"]),
   .library(name: "RemoteTransport", targets: ["RemoteTransport"]),
+  .library(name: "RemoteInspect", targets: ["RemoteInspect"]),
   .library(name: "RemoteCapture", targets: ["RemoteCapture"]),
   .library(name: "RemoteCodec", targets: ["RemoteCodec"]),
   .library(name: "RemoteInput", targets: ["RemoteInput"]),
@@ -139,6 +145,7 @@ targets += [
       .target(name: "RemoteCore", condition: .when(platforms: [.macOS])),
       .target(name: "RemoteTransport", condition: .when(platforms: [.macOS])),
       .target(name: "RemoteKit", condition: .when(platforms: [.macOS])),
+      .target(name: "RemoteInspect", condition: .when(platforms: [.macOS])),
     ],
     swiftSettings: library),
   .testTarget(
