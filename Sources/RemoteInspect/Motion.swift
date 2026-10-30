@@ -44,23 +44,32 @@ public struct Motion: Sendable {
       let residual = start.distance(to: end, shiftedBy: (dx, dy))
       if residual < total * 0.35 { kind = .move(dx: Double(dx) / factor, dy: Double(dy) / factor) }
     }
+    let (startColumns, startRows) = (start.columns, start.rows)
     var samples: [Sample] = [Sample(time: Int64(times[from]) - Int64(t0), progress: 0)]
     for i in (from + 1)...through {
       let frame = gray(i)
       let progress: Double
       switch kind {
       case .move(let mx, let my):
-        // Where along the move this frame is, searched along the line, overshoot allowed.
+        // Where along the move this frame is, searched along the line, overshoot allowed: on the row and column
+        // brightness first, then on the pictures near the best step.
         let length = hypot(mx, my) * factor
         let steps = max(Int(length * 1.6), 4)
-        var best = (p: 0.0, d: Double.infinity)
+        func p(_ s: Int) -> Double { -0.3 + 1.6 * Double(s) / Double(steps) }
+        func shift(_ s: Int) -> (Int, Int) { (Int((mx * factor * p(s)).rounded()), Int((my * factor * p(s)).rounded())) }
+        let (columns, rows) = (frame.columns, frame.rows)
+        var coarse = (s: 0, d: Float.infinity)
         for s in 0...steps {
-          let p = -0.3 + 1.6 * Double(s) / Double(steps)
-          let shift = (Int((mx * factor * p).rounded()), Int((my * factor * p).rounded()))
-          let d = start.distance(to: frame, shiftedBy: shift)
-          if d < best.d { best = (p, d) }
+          let (dx, dy) = shift(s)
+          let d = Gray.profileDistance(startColumns, columns, dx) + Gray.profileDistance(startRows, rows, dy)
+          if d < coarse.d { coarse = (s, d) }
         }
-        progress = best.p
+        var best = (s: coarse.s, d: Double.infinity)
+        for s in max(coarse.s - 3, 0)...min(coarse.s + 3, steps) {
+          let d = start.distance(to: frame, shiftedBy: shift(s))
+          if d < best.d { best = (s, d) }
+        }
+        progress = p(best.s)
       case .change:
         progress = 1 - frame.distance(to: end) / total
       }
@@ -136,6 +145,15 @@ struct Gray {
       }
     }
     return sum / Double(width * height)
+  }
+
+  /// Mean difference between profile `a` moved by `shift` (its ends extended) and `b`.
+  static func profileDistance(_ a: [Float], _ b: [Float], _ shift: Int) -> Float {
+    let n = a.count
+    guard n > 0, b.count == n else { return .infinity }
+    var cost: Float = 0
+    for i in 0..<n { cost += abs(a[min(max(i - shift, 0), n - 1)] - b[i]) }
+    return cost / Float(n)
   }
 
   /// The shift of profile `a` that best matches `b`, over all of `b` (`a`'s ends extended).

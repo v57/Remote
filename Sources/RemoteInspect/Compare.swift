@@ -108,6 +108,27 @@ public enum Compare {
     var found: [(box: Rect, verdict: Verdict)] = clusters(mask, width: width, height: height).map {
       ($0, verdict(pa, pb, box: $0, shift: shift, threshold: threshold))
     }
+    // Neighbouring regions that together are one thing moving (a solid button's edges and its label): one move.
+    var merging = found.count <= 40
+    while merging {
+      merging = false
+      search: for i in found.indices {
+        for j in found.indices where j > i {
+          let a = found[i].box
+          let b = found[j].box
+          let gapX = max(0, max(a.x, b.x) - min(a.maxX, b.maxX))
+          let gapY = max(0, max(a.y, b.y) - min(a.maxY, b.maxY))
+          guard gapX <= 128, gapY <= 128 else { continue }
+          let union = a.union(b)
+          if case .moved(_, _, false) = verdict(pa, pb, box: union, shift: shift, threshold: threshold) {
+            found[i] = (union, verdict(pa, pb, box: union, shift: shift, threshold: threshold))
+            found.remove(at: j)
+            merging = true
+            break search
+          }
+        }
+      }
+    }
     // Something that left one place and appeared in another, the same picture: one move.
     var i = 0
     while i < found.count {
@@ -503,10 +524,22 @@ public enum Compare {
       if match.enabled != e.enabled { changes.append(match.enabled ? "enabled" : "disabled") }
       if !changes.isEmpty { out.append("\(e.role) \(quotedLabel(e.label)): " + changes.joined(separator: ", ")) }
     }
-    for (_, list) in bByKey {
-      for e in list { out.append("added \(e.role) \(quotedLabel(e.label)) at \(fmtPt(e.x)),\(fmtPt(e.y)) \(fmtPt(e.width))x\(fmtPt(e.height))") }
+    // A removed and an added element of the same role in the same place: its label changed.
+    var added = bByKey.values.flatMap { $0 }.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
+    var result: [String] = []
+    for line in out {
+      guard line.hasPrefix("removed "),
+        let old = a.first(where: { line == "removed \($0.role) \(quotedLabel($0.label)) at \(fmtPt($0.x)),\(fmtPt($0.y))" }),
+        let i = added.firstIndex(where: { $0.role == old.role && abs($0.x - old.x) < 0.5 && abs($0.y - old.y) < 0.5 })
+      else {
+        result.append(line)
+        continue
+      }
+      result.append("\(old.role) \(quotedLabel(old.label)) -> \(quotedLabel(added[i].label))")
+      added.remove(at: i)
     }
-    return out
+    for e in added { result.append("added \(e.role) \(quotedLabel(e.label)) at \(fmtPt(e.x)),\(fmtPt(e.y)) \(fmtPt(e.width))x\(fmtPt(e.height))") }
+    return result
   }
 
   // MARK: Images

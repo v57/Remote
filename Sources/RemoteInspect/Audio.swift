@@ -231,6 +231,13 @@ public struct AudioAnalysis {
       let peakEnd = min(mono.count, frameStart + n + Int(clip.sampleRate * 0.06))
       let localPeak = mono[searchFrom..<peakEnd].max() ?? 0
       guard Self.db(localPeak) > -50 else { continue }
+      // A sound starting gets louder; a sound cut off splatters across the spectrum too, but goes quiet.
+      let span = Int(clip.sampleRate * 0.03)
+      func energy(_ r: Range<Int>) -> Float {
+        let c = r.clamped(to: 0..<mono.count)
+        return c.isEmpty ? 0 : mono[c].reduce(0) { $0 + $1 * $1 } / Float(c.count)
+      }
+      guard energy(frameStart..<(frameStart + n + span)) > 1.5 * energy((frameStart - span)..<frameStart) + 1e-7 else { continue }
       let onsetSample = (searchFrom..<peakEnd).first { mono[$0] >= localPeak * 0.1 } ?? frameStart
       let peakWindow = mono[onsetSample..<min(mono.count, onsetSample + Int(clip.sampleRate * 0.1))]
       let spectrumStart = min(onsetSample, max(0, mixed.count - 4096))

@@ -347,9 +347,11 @@ final class PairingRequests: @unchecked Sendable {
   }
 
   /// A host whose viewer may pick window 1 (640×360) or 2 (320×240); the default is window 0 (640×360).
-  func makeHost(sources: Sources) -> RemoteHost {
+  func makeHost(sources: Sources, maxViewers: Int = 4) -> RemoteHost {
+    var configuration = RemoteHost.Configuration(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60)
+    configuration.maxViewers = maxViewers
     let host = RemoteHost(
-      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60),
+      configuration: configuration,
       trust: MemoryTrustStore(["loopback-viewer": "Test iPad"]), injector: RecordingInjector(),
       makeSource: {
         let s = SyntheticSource(width: 640, height: 360)
@@ -456,9 +458,10 @@ final class PairingRequests: @unchecked Sendable {
     second.close()
   }
 
+  /// A host that serves one viewer (`maxViewers` 1) turns the next away while the first watches.
   @Test func anotherViewerIsTurnedAway() async {
     let sources = Sources()
-    let host = makeHost(sources: sources)
+    let host = makeHost(sources: sources, maxViewers: 1)
     let (first, probe1) = connect(host)
     #expect(await waitUntil { probe1.frames.count >= 5 })
     let (stranger, probe2) = connect(host, fingerprint: "someone-else")

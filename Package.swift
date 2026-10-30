@@ -31,7 +31,10 @@ var targets: [Target] = [
   .target(name: "RemoteTransport", dependencies: ["RemoteCore"], swiftSettings: library),
   // The agent tools' pictures and sounds (Ideas/Remote Agents.md): sheets, crops, comparisons, timelines, PNG, the
   // job language. Pure Swift, so every host runs it.
-  .target(name: "RemoteInspect", dependencies: ["RemoteCore"], swiftSettings: library),
+  // Pixel and audio loops: optimized in debug builds too, or a capture's report takes seconds instead of a moment.
+  .target(
+    name: "RemoteInspect", dependencies: ["RemoteCore"],
+    swiftSettings: library + [.unsafeFlags(["-O"], .when(configuration: .debug))]),
   .target(
     name: "RemoteCapture",
     dependencies: ["RemoteCore", "RemoteInspect", .target(name: "RemoteMacPrivate", condition: apple)],
