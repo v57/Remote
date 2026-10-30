@@ -100,6 +100,9 @@ void rl_audio_stop(RLAudio *audio);
 int32_t rl_window_bounds(RLDisplay *display, uint64_t window, int32_t *x, int32_t *y, int32_t *width,
                          int32_t *height);
 
+/// Resizes a window so its visible part is `width`×`height` pixels; 1 once it is, 0 when it didn't change in a second.
+int32_t rl_window_resize(RLDisplay *display, uint64_t window, int32_t width, int32_t height);
+
 /// The window manager's client windows (_NET_CLIENT_LIST, bottom to top as stacked), normal ones that aren't
 /// minimized. Fills `count`; free the list with `rl_free`.
 uint64_t *rl_windows(RLDisplay *display, int32_t *count);

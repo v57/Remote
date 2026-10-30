@@ -44,7 +44,8 @@ enum HostTools {
     if !arguments.isEmpty { args += ["--args"] + arguments }
     process.arguments = args
     #else
-    process.executableURL = URL(fileURLWithPath: (app as NSString).expandingTildeInPath)
+    guard let executable = executable(app) else { throw JobRunner.Failed("no program \(app) here or in PATH") }
+    process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
     let handle = try FileHandle(forWritingTo: log)
     process.standardOutput = handle
@@ -65,6 +66,31 @@ enum HostTools {
     #endif
     lock.withLock { logs[key.lowercased()] = (log, 0) }
     return "ok launch \(key)\(arguments.isEmpty ? "" : " " + arguments.joined(separator: " ")) (its output: logs \(key.contains(" ") ? "\"\(key)\"" : key))"
+  }
+
+  /// A path as given, or a bare name looked up in PATH (with ".exe" on Windows), as a shell would.
+  static func executable(_ app: String) -> String? {
+    let path = (app as NSString).expandingTildeInPath
+    let files = FileManager.default
+    #if os(Windows)
+    let names = path.lowercased().hasSuffix(".exe") ? [path] : [path, path + ".exe"]
+    let separator: Character = ";"
+    let isBare = !path.contains("\\") && !path.contains("/")
+    #else
+    let names = [path]
+    let separator: Character = ":"
+    let isBare = !path.contains("/")
+    #endif
+    if !isBare { return names.first { files.fileExists(atPath: $0) } }
+    let directories = (ProcessInfo.processInfo.environment["PATH"] ?? ProcessInfo.processInfo.environment["Path"] ?? "")
+      .split(separator: separator).map(String.init)
+    for directory in directories {
+      for name in names {
+        let candidate = URL(fileURLWithPath: directory).appendingPathComponent(name).path
+        if files.isExecutableFile(atPath: candidate) { return candidate }
+      }
+    }
+    return nil
   }
 
   static func quit(_ app: String) throws -> String {

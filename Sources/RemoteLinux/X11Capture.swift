@@ -174,6 +174,14 @@ public enum X11Windows {
     }
   }
 
+  /// Makes the window's visible part this many pixels; false when the window manager or the app refused.
+  public static func resize(_ window: UInt64, width: Int, height: Int) -> Bool {
+    lock.withLock {
+      guard let display else { return false }
+      return rl_window_resize(display, window, Int32(width), Int32(height)) != 0
+    }
+  }
+
   public static func title(of window: UInt64) -> String {
     lock.withLock {
       guard let display else { return "" }

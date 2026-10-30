@@ -127,6 +127,25 @@ int32_t rl_window_bounds(RLDisplay *d, uint64_t window, int32_t *x, int32_t *y, 
   return 1;
 }
 
+/// Resizes a window so its visible part (without a GTK shadow) is `width`×`height`, and waits until it has (up to a
+/// second; the window manager or the app may refuse).
+int32_t rl_window_resize(RLDisplay *d, uint64_t window, int32_t width, int32_t height) {
+  XWindowAttributes attributes;
+  if (!XGetWindowAttributes(d->display, (Window)window, &attributes)) return 0;
+  long extents[4];
+  FrameExtents(d, (Window)window, extents);
+  XResizeWindow(d->display, (Window)window, (unsigned)(width + extents[0] + extents[1]),
+                (unsigned)(height + extents[2] + extents[3]));
+  XFlush(d->display);
+  for (int i = 0; i < 50; i++) {
+    int32_t x, y, w, h;
+    if (rl_window_bounds(d, window, &x, &y, &w, &h) && w == width && h == height) return 1;
+    struct timespec pause = {0, 20 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+  }
+  return 0;
+}
+
 // MARK: Capture
 
 static uint8_t *CopyImage(XImage *image, int32_t x, int32_t y, int32_t width, int32_t height) {

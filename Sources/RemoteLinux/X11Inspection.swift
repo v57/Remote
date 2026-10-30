@@ -25,6 +25,14 @@ extension X11CaptureSource {
   }
 }
 
+extension X11CaptureSource {
+  /// Resizes the shared window (X pixels are points here); the whole screen can't be.
+  public func resize(width: Double, height: Double) async -> Bool {
+    guard let window else { return false }
+    return X11Windows.resize(window, width: Int(width.rounded()), height: Int(height.rounded()))
+  }
+}
+
 /// An X connection for one inspection, closed with it.
 final class X11Display: @unchecked Sendable {
   var connection: OpaquePointer?
