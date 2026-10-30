@@ -163,6 +163,8 @@ final class JobRunner: @unchecked Sendable {
       guard await source.resize(width: width, height: height) else {
         throw Failed("\(source.name) can't be resized from here (share a window in place)")
       }
+      // Like input: a following waitidle waits for the new layout.
+      session.noteInput(at: Clock.now())
       return (["ok resize \(fmt(width))x\(fmt(height)) pt"], [])
 
     case .launch, .quit, .logs, .clipboard:

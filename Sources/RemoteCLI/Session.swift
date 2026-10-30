@@ -29,6 +29,16 @@ final class Session: @unchecked Sendable {
   /// Where job parts are written without a `> path`, numbered in order.
   let outDirectory: URL
   private var jobCount = 0
+  /// The first file of the latest shot or capture (`last`).
+  private(set) var lastResult: URL?
+
+  /// The next number for a file in `outDirectory`.
+  func nextFileNumber() -> Int {
+    condition.withLock {
+      jobCount += 1
+      return jobCount
+    }
+  }
   /// Where result lines go: stdout, or a collector while `serve` answers a tool call.
   var emit: @Sendable (String) -> Void = { say($0) }
 
@@ -283,6 +293,23 @@ final class Session: @unchecked Sendable {
         emit("window \(w.id) \(w.width)x\(w.height) app=\(quoted(w.app)) title=\(quoted(w.title))")
       }
 
+    case .selectName(let name):
+      condition.withLock { windows = nil }
+      viewer.requestWindows()
+      try wait(timeout, "the host's window list") { windows != nil }
+      let list = condition.withLock { windows! }
+      let lower = name.lowercased()
+      guard
+        let match = list.first(where: { $0.app.lowercased() == lower })
+          ?? list.first(where: { $0.title.lowercased().hasPrefix(lower) })
+      else {
+        throw Failure("no window of \(quoted(name)) (windows lists them; the host must let viewers pick windows)")
+      }
+      try run(.select(match.id))
+
+    case .local(let command, let path):
+      try run(command, to: path)
+
     case .select(let id):
       viewer.selectWindow(id)
       // The host may announce the window with a frame of the old one still in flight: wait for a picture of the
@@ -384,6 +411,8 @@ final class Session: @unchecked Sendable {
       files.append(url)
       emit("file \(url.path)")
     }
+    if case .shot = job, let first = files.first { lastResult = first }
+    if case .capture = job, let first = files.first { lastResult = first }
     return files
   }
 

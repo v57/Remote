@@ -32,7 +32,7 @@ let usage = """
                                        pageup pagedown a-z 0-9 f1-f12; modifiers: cmd shift option control
     type <text>                        committed text (verbatim; wrap in "..." for edge spaces or \\n \\t \\" \\\\)
     windows                            the windows the host lets this viewer pick: id, size, app, title
-    select <window id>                 show another window in this stream
+    select <window id | app or title>  show another window in this stream
     info                               the stream: codec, size, fps, bitrate, source size, window, title
     settings <dimension> <bitrate> <fps> <codec>   0/auto for automatic; codec h264, hevc, av1 or auto
     zoom x y w h | zoom full           stream only this part of the source, at full detail
@@ -58,6 +58,21 @@ let usage = """
     resize <w>x<h>                     resize the shared window (points)
     launch <app> [args ...] | quit <app> | logs [app] | clipboard [set <text>]
                                        host tools, when the host allows them (-RemoteHostTools YES)
+
+  on this side, over what jobs returned (a picture is a PNG path, last, now, or baseline:<name>; a capture is its
+  sheet or capture.json; end with > f.png to name the image):
+    compare <a> <b> [tolerance 0.05] [ignore x y w h] [view pairs|diff|onion|split]
+                                       what changed, region by region (moved, resized, colour, new content), named
+                                       by the elements under it when the shots kept them (shot … elements); two
+                                       captures: timing, motion curves on one chart, sounds
+    measure [now|<png>] [only <label> ...]
+                                       padding, spacing, alignment and colours from a shot's elements and pixels
+    baseline save <name> [shot options] | baseline check <name> [compare options] | baseline list
+                                       screenshot tests in .remote/baselines ($REMOTE_BASELINES); check fails on a change
+    variants sizes <WxH> <WxH> ... [shot options]
+    variants appearance <app> | variants locale <app> <lang> <lang> ... [shot options]
+                                       the same screen under each setting on one sheet, differences boxed (the app
+                                       is relaunched with host tools; the host must let viewers pick windows)
 
   output: one line per step ("ok click 0.500 0.500"), errors on stderr.
   exit status: 0 done, 1 connection lost / timeout / failed step, 2 bad usage or command, 3 pairing denied.

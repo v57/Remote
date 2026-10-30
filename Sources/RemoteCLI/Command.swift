@@ -36,6 +36,8 @@ enum Command: Sendable {
   case type(String)
   case windows
   case select(UInt32)
+  /// A window by its app or the start of its title.
+  case selectName(String)
   case info
   case settings(StreamSettings)
   case zoom(Coordinate, Coordinate, Coordinate, Coordinate)
@@ -43,6 +45,8 @@ enum Command: Sendable {
   /// Run on the host (RemoteInspect's `Job`): stills, captures, elements, waits, input at anchored or element
   /// points, and the host tools. The line travels as written.
   case job(String, Job, to: String?)
+  /// Run here, over pictures from the host (`compare`, `measure`, `baseline`, `variants`).
+  case local(LocalCommand, to: String?)
 
   /// Jobs only the host can run, never local commands.
   static let jobVerbs: Set<String> = [
@@ -55,6 +59,11 @@ enum Command: Sendable {
   init(parsing line: String) throws(Failure) {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
     let verb = trimmed.prefix { $0 != " " && $0 != "\t" }.lowercased()
+    if LocalCommand.verbs.contains(verb) {
+      let arrow = Self.redirect(trimmed)
+      self = .local(try LocalCommand(parsing: arrow?.line ?? trimmed), to: arrow?.path)
+      return
+    }
     if !Self.jobVerbs.contains(verb) {
       do throws(Failure) {
         self = try Command(local: trimmed)
@@ -163,9 +172,14 @@ enum Command: Sendable {
       try count(0...0, "windows")
       self = .windows
     case "select":
-      try count(1...1, "select <window id>")
-      guard let id = UInt32(args[0]), id > 0 else { throw Failure("bad window id \(args[0])") }
-      self = .select(id)
+      guard !args.isEmpty else { throw Failure("usage: select <window id | app or title>") }
+      if args.count == 1, let id = UInt32(args[0]), id > 0 {
+        self = .select(id)
+      } else {
+        var name = String(trimmed.dropFirst(verb.count)).trimmingCharacters(in: .whitespaces)
+        if name.count >= 2, name.hasPrefix("\""), name.hasSuffix("\"") { name = try Self.unescape(name) }
+        self = .selectName(name)
+      }
     case "info":
       try count(0...0, "info")
       self = .info
