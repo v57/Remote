@@ -3,8 +3,9 @@ import RemoteCodec
 import RemoteCore
 import RemoteInput
 
-/// Serves one viewer at a time, in as many streams as it opens (one per window): approves it (or asks the user),
-/// then streams each stream's capture source and injects its input. Every layer comes in from outside, so tests and
+/// Serves up to `maxViewers` viewers at once (an agent driving while someone watches), each in as many streams as it
+/// opens (one per window): approves them (or asks the user), then streams each stream's capture source, injects its
+/// input and runs its jobs (the agent tools, `JobRunner`). Every layer comes in from outside, so tests and
 /// experiments can swap any of them.
 public final class RemoteHost: @unchecked Sendable {
   public struct Configuration: Sendable {
@@ -17,6 +18,13 @@ public final class RemoteHost: @unchecked Sendable {
     public var scalesResolution: Bool
     /// This host's certificate fingerprint, for the pairing code.
     public var fingerprint: String
+    /// A secret that approves a viewer without asking (`Hello.token`): agents whose identity changes with every
+    /// build. Nil: every new viewer is asked about.
+    public var agentToken: String?
+    /// Let viewers' jobs launch and quit apps, read their output and the clipboard (Ideas/Remote Agents.md).
+    public var hostTools = false
+    /// How many different viewers may watch at once.
+    public var maxViewers = 4
 
     public init(
       deviceName: String, fingerprint: String, codecs: [VideoCodec] = [.hevc, .h264], bitrate: Int = 20_000_000,
@@ -119,14 +127,15 @@ public final class RemoteHost: @unchecked Sendable {
   /// Streams open now.
   public var streamCount: Int { lock.withLock { sessions.count } }
 
-  fileprivate enum Placement {
+  enum Placement {
     case primary
     case moved(into: Session)
     case busy
   }
 
   /// Decides what a new connection's session is, once its viewer and stream are known.
-  fileprivate func place(_ candidate: Session, peer: PeerIdentity, stream: UInt64) -> Placement {
+  func place(_ candidate: Session, peer: PeerIdentity, stream: UInt64) -> Placement {
+    // A viewer may open several streams; up to `maxViewers` viewers may watch at once.
     lock.withLock {
       connecting.removeAll { $0 === candidate }
       if let same = sessions.first(where: {
@@ -135,13 +144,15 @@ public final class RemoteHost: @unchecked Sendable {
         return .moved(into: same)
       }
       let mine = sessions.filter { $0.peerFingerprint == peer.fingerprint }
-      guard sessions.count == mine.count, mine.count < maxStreams else { return .busy }
+      let viewers = Set(sessions.compactMap(\.peerFingerprint))
+      guard mine.count < maxStreams, viewers.contains(peer.fingerprint) || viewers.count < configuration.maxViewers
+      else { return .busy }
       sessions.append(candidate)
       return .primary
     }
   }
 
-  fileprivate func ended(_ session: Session) {
+  func ended(_ session: Session) {
     let (wasOpen, nowIdle) = lock.withLock { () -> (Bool, Bool) in
       connecting.removeAll { $0 === session }
       guard sessions.contains(where: { $0 === session }) else { return (false, false) }
@@ -153,7 +164,7 @@ public final class RemoteHost: @unchecked Sendable {
 
   // MARK: - One viewer
 
-  fileprivate final class Session: @unchecked Sendable {
+  final class Session: JobSession, @unchecked Sendable {
     // Strong on purpose: the host drops the session when it ends, which breaks the cycle.
     let host: RemoteHost
     /// The link in use; replaced when the viewer moves to another one.
@@ -209,6 +220,24 @@ public final class RemoteHost: @unchecked Sendable {
     lazy var pacer = DatagramPacer { [weak self] packet in self?.lock.withLock({ self?.connection })?.sendDatagram(packet) }
     /// Another session's link this one now only forwards from (the viewer moved there).
     weak var movedInto: Session?
+    /// When the source last made a frame and the viewer's input last arrived, for jobs' waits and times.
+    private(set) var lastFrameAt: UInt64 = 0
+    private(set) var lastInputAt: UInt64 = 0
+    lazy var jobs = JobRunner(session: self, host: host)
+
+    var jobSource: (any CaptureSource)? { lock.withLock { source } }
+    func jobSend(_ message: ControlMessage) { send(message) }
+    func noteInput(at time: UInt64) { lock.withLock { lastInputAt = time } }
+
+    /// Input for the shared content: the demo pattern takes it itself, everything else goes through the injector.
+    func jobInject(_ event: InputEvent) {
+      guard let source = lock.withLock({ source }) else { return }
+      if let interactive = source as? any InteractiveSource {
+        interactive.receive(event)
+      } else if let geometry = source.geometry {
+        host.injector.inject(event, into: geometry)
+      }
+    }
 
     private static let linkIDs = NSLock()
     nonisolated(unsafe) private static var lastLinkID = 0
@@ -309,7 +338,10 @@ public final class RemoteHost: @unchecked Sendable {
           }
         }
         lock.withLock { hello = viewerHello }
-        if host.trust.isTrusted(peer.fingerprint) {
+        let tokenMatches =
+          host.configuration.agentToken.map { !$0.isEmpty && $0 == viewerHello.token } ?? false
+        if host.trust.isTrusted(peer.fingerprint) || tokenMatches {
+          if tokenMatches { remoteLog("host", "\(viewerHello.deviceName) knows the agent token: approved") }
           approve(remember: false)
         } else {
           let code = PairingCode.make(host.configuration.fingerprint, peer.fingerprint)
@@ -341,14 +373,18 @@ public final class RemoteHost: @unchecked Sendable {
       case .selectWindow(let id):
         switchWindow(to: id)
       case .input(let event):
-        guard lock.withLock({ approved }), let geometry = lock.withLock({ source })?.geometry else { return }
+        guard lock.withLock({ approved }) else { return }
         remoteLog("input", "\(event)")
-        host.injector.inject(event, into: geometry)
+        noteInput(at: Clock.now())
+        jobInject(event)
+      case .job(let request):
+        guard lock.withLock({ approved }) else { return }
+        jobs.run(request)
       case .ping(let t):
         send(.pong(t))
       case .bye:
         close()
-      case .pairing, .streamStarted, .pong, .links, .windows:
+      case .pairing, .streamStarted, .pong, .links, .windows, .jobData, .jobResult:
         break
       }
     }
@@ -478,6 +514,7 @@ public final class RemoteHost: @unchecked Sendable {
     }
 
     func encode(_ captured: VideoFrame) {
+      lock.withLock { lastFrameAt = captured.time }
       // A hidden stream sends nothing (its frames still update `lastFrame` for when it comes back).
       guard lock.withLock({ !viewport.isEmpty }) else { return }
       lock.withLock { submittedFrames += 1 }

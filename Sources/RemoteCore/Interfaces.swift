@@ -66,10 +66,12 @@ public struct CaptureGeometry: Sendable, Equatable {
   /// shared seat (Ideas/Remote Input.md, background ladder).
   public var processID: Int32?
   public var windowID: UInt32?
+  /// The content's pixels per point (2 on a Retina display).
+  public var pixelScale: Double
 
   public init(
     x: Double, y: Double, width: Double, height: Double, displayID: UInt32, processID: Int32? = nil,
-    windowID: UInt32? = nil
+    windowID: UInt32? = nil, pixelScale: Double = 1
   ) {
     self.x = x
     self.y = y
@@ -78,6 +80,7 @@ public struct CaptureGeometry: Sendable, Equatable {
     self.displayID = displayID
     self.processID = processID
     self.windowID = windowID
+    self.pixelScale = pixelScale
   }
 
   /// A normalized viewer point in host coordinates.
@@ -111,6 +114,104 @@ public protocol CaptureSource: AnyObject, Sendable {
   /// The most recent frame, re-encoded when the viewer asks for a keyframe while nothing changes.
   var lastFrame: VideoFrame? { get }
   var geometry: CaptureGeometry? { get }
+  /// A second capture of the same content for the agent tools: exact pixels at the source's own resolution, and its
+  /// sound. Nil where the platform has none yet.
+  func inspection() -> (any InspectionSource)?
+  /// The shared content's user interface elements (Accessibility), frames relative to the source. Nil: unknown.
+  func elements() -> [UIElement]?
+  /// Makes the shared window this size in points; false where that isn't possible.
+  func resize(width: Double, height: Double) async -> Bool
+}
+
+extension CaptureSource {
+  public func inspection() -> (any InspectionSource)? { nil }
+  public func elements() -> [UIElement]? { nil }
+  public func resize(width: Double, height: Double) async -> Bool { false }
+}
+
+/// A source that takes the viewer's input itself instead of the host's injector (the demo pattern).
+public protocol InteractiveSource: AnyObject, Sendable {
+  func receive(_ event: InputEvent)
+}
+
+/// A picture an inspection source hands over: BGRA, 8 bits per channel, valid only during the call (the memory is
+/// reused). `time` is when it reached the screen, on `Clock`.
+public struct PixelFrame {
+  public let base: UnsafeRawPointer
+  public let width: Int
+  public let height: Int
+  public let bytesPerRow: Int
+  public let time: UInt64
+  public init(base: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int, time: UInt64) {
+    self.base = base
+    self.width = width
+    self.height = height
+    self.bytesPerRow = bytesPerRow
+    self.time = time
+  }
+}
+
+/// Sound the shared content plays: interleaved 32-bit float samples, `time` (on `Clock`) of the first.
+public struct AudioChunk: Sendable {
+  public var samples: [Float]
+  public var channels: Int
+  public var sampleRate: Double
+  public var time: UInt64
+  public init(samples: [Float], channels: Int, sampleRate: Double, time: UInt64) {
+    self.samples = samples
+    self.channels = channels
+    self.sampleRate = sampleRate
+    self.time = time
+  }
+}
+
+/// Exact frames and sound of a capture source, for the agent tools (Ideas/Remote Agents.md). Frames come only when
+/// the picture changes; the first comes at once.
+public protocol InspectionSource: AnyObject, Sendable {
+  /// Frames at up to `fps`, and the sound when `audio` (where there is none, no chunks arrive).
+  func start(
+    fps: Int, audio: Bool, onFrame: @escaping @Sendable (PixelFrame) -> Void,
+    onAudio: @escaping @Sendable (AudioChunk) -> Void
+  ) async throws
+  func stop() async
+  /// Whether `audio` gets the content's sound here, and from where ("Remote Test", "the test pattern").
+  var audioSource: String? { get }
+  /// The output device and how much later than the capture its sound is heard, when known.
+  var outputLatency: (device: String, ms: Double)? { get }
+}
+
+extension InspectionSource {
+  public var outputLatency: (device: String, ms: Double)? { nil }
+}
+
+/// One user interface element of the shared content.
+public struct UIElement: Sendable, Equatable, Codable {
+  public var role: String
+  public var label: String
+  public var value: String
+  /// Points, relative to the source's top-left corner.
+  public var x: Double
+  public var y: Double
+  public var width: Double
+  public var height: Double
+  /// Nesting under the window (0: the window's direct children).
+  public var depth: Int
+  public var enabled: Bool
+
+  public init(
+    role: String, label: String, value: String = "", x: Double, y: Double, width: Double, height: Double,
+    depth: Int = 0, enabled: Bool = true
+  ) {
+    self.role = role
+    self.label = label
+    self.value = value
+    self.x = x
+    self.y = y
+    self.width = width
+    self.height = height
+    self.depth = depth
+    self.enabled = enabled
+  }
 }
 
 public struct EncoderSettings: Sendable, Equatable {

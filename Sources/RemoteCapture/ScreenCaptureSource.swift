@@ -22,6 +22,11 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private var pointScale = 2.0
   private var region = NormalizedRect.full
   private var pending: CaptureSettings?
+  /// The content filter in use and the display's size in pixels, for `inspection()`.
+  private(set) var inspectionFilter: SCContentFilter?
+  var inspectionPixels: (width: Int, height: Int) {
+    lock.withLock { (Int(contentSize.width * pointScale), Int(contentSize.height * pointScale)) }
+  }
 
   /// `displayID` nil captures the main display.
   public init(displayID: CGDirectDisplayID? = nil) {
@@ -46,10 +51,12 @@ public final class ScreenCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     let frame = display.frame
     lock.withLock {
       currentGeometry = CaptureGeometry(
-        x: frame.origin.x, y: frame.origin.y, width: frame.width, height: frame.height, displayID: display.displayID)
+        x: frame.origin.x, y: frame.origin.y, width: frame.width, height: frame.height, displayID: display.displayID,
+        pixelScale: pointScale)
       name = "Display \(display.displayID)"
     }
     self.onFrame = onFrame
+    inspectionFilter = filter
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()

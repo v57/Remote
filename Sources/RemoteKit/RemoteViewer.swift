@@ -80,6 +80,11 @@ public final class RemoteViewer: @unchecked Sendable {
   public var onLinks: (@Sendable (HostLinks) -> Void)?
   /// The windows the host lets this viewer pick (empty: it shares one thing).
   public var onWindows: (@Sendable ([WindowInfo]) -> Void)?
+  /// A job's output files arriving in pieces, and its result (`runJob`).
+  public var onJobData: (@Sendable (JobData) -> Void)?
+  public var onJobResult: (@Sendable (JobResult) -> Void)?
+  /// The host's agent token, for an approval without asking (`Hello.token`).
+  public var token = ""
 
   /// This stream among the viewer's streams to the host, and what it asks for.
   public let streamID = UInt64.random(in: 1...UInt64.max)
@@ -303,8 +308,12 @@ public final class RemoteViewer: @unchecked Sendable {
     case .bye(let reason):
       if !reason.isEmpty { set(.closed(reason: reason)) }
       lock.withLock { connection }.close()
+    case .jobData(let part):
+      onJobData?(part)
+    case .jobResult(let result):
+      onJobResult?(result)
     case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .listWindows,
-      .selectWindow:
+      .selectWindow, .job:
       break
     }
   }
@@ -314,8 +323,20 @@ public final class RemoteViewer: @unchecked Sendable {
       .hello(
         Hello(
           role: .viewer, deviceName: deviceName, codecs: codecs, maxDimension: UInt16(maxDimension),
-          maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window })))
+          maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window }, token: token)))
   }
+
+  /// Asks the host to run a job (one command line of RemoteInspect's job language); the answer comes to
+  /// `onJobData` and `onJobResult` with the same id.
+  public func runJob(_ command: String) -> UInt32 {
+    let id = lock.withLock { () -> UInt32 in
+      jobCounter &+= 1
+      return jobCounter
+    }
+    sendMessage(.job(JobRequest(id: id, command: command)))
+    return id
+  }
+  private var jobCounter: UInt32 = 0
 
   /// The link failed or went quiet: reach the host again the way the session started, and give up after 10 s.
   private func resume(because reason: String) -> Bool {

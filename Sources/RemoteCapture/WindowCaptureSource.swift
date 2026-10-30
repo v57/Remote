@@ -40,6 +40,26 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private var settings = CaptureSettings()
   private var region = NormalizedRect.full
   private var ignoresShadows = false
+  /// The content filter in use and the content's own size in pixels, for `inspection()`.
+  private(set) var inspectionFilter: SCContentFilter?
+  var inspectionPixels: (width: Int, height: Int) {
+    lock.withLock {
+      // A window in place may have been resized since it started: its current frame.
+      let size = placement == .inPlace ? (currentGeometry.map { CGSize(width: $0.width, height: $0.height) } ?? contentSize) : contentSize
+      return (Int(size.width * pointScale), Int(size.height * pointScale))
+    }
+  }
+
+  /// Resizes the window through Accessibility, keeping its top-left corner (a window on the private display keeps
+  /// the display's size).
+  public func resize(width: Double, height: Double) async -> Bool {
+    guard placement == .inPlace, let mover = WindowMover(processID: window.processID, windowID: window.id) else {
+      return false
+    }
+    let frame = mover.frame
+    mover.move(to: CGRect(x: frame.minX, y: frame.minY, width: width, height: height))
+    return true
+  }
 
   public init(window: HostWindow, placement: Placement) {
     self.window = window
@@ -102,6 +122,7 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     }
     let config = configuration(settings)
     lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
+    inspectionFilter = filter
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
@@ -168,7 +189,7 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     lock.withLock {
       currentGeometry = CaptureGeometry(
         x: frame.minX, y: frame.minY, width: frame.width, height: frame.height, displayID: displayID,
-        processID: window.processID, windowID: window.id)
+        processID: window.processID, windowID: window.id, pixelScale: pointScale)
     }
   }
 

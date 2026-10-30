@@ -17,7 +17,8 @@ public enum Role: UInt8, Sendable {
 public struct Hello: Sendable, Equatable {
   /// 2: video datagrams with FEC (kind 0x02), LTR acknowledgements, loss reports, link addresses and NACKs.
   /// 3: stream ids (several streams per viewer), viewer stream settings, viewports, window lists and choices.
-  public static let protocolVersion: UInt16 = 3
+  /// 4: jobs (the agent tools: exact stills, frame sheets, elements, Ideas/Remote Agents.md) and agent tokens.
+  public static let protocolVersion: UInt16 = 4
 
   public var version: UInt16
   public var role: Role
@@ -32,10 +33,13 @@ public struct Hello: Sendable, Equatable {
   public var streamID: UInt64
   /// The window the viewer wants (0: whatever the host shares).
   public var window: UInt32
+  /// A secret the host was told to accept (its agent token): a viewer that knows it is approved without asking,
+  /// so a rebuilt remote-cli (a new identity each build) runs unattended. Empty: none.
+  public var token: String
 
   public init(
     version: UInt16 = Hello.protocolVersion, role: Role, deviceName: String, codecs: [VideoCodec],
-    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0
+    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0, token: String = ""
   ) {
     self.version = version
     self.role = role
@@ -45,6 +49,7 @@ public struct Hello: Sendable, Equatable {
     self.maxFPS = maxFPS
     self.streamID = streamID
     self.window = window
+    self.token = token
   }
 }
 
@@ -218,6 +223,56 @@ public enum ScrollPhase: UInt8, Sendable {
   case momentumBegan, momentum, momentumEnded
 }
 
+/// One command line of the job language (RemoteInspect's `Job`), run by the host on the viewer's behalf.
+public struct JobRequest: Sendable, Equatable {
+  public var id: UInt32
+  public var command: String
+  public init(id: UInt32, command: String) {
+    self.id = id
+    self.command = command
+  }
+}
+
+/// A piece of a job's output file `part` (an index into the result's parts): `bytes` at `offset` of `total`.
+/// The host sends every part before the result, in pieces small enough to let other messages through.
+public struct JobData: Sendable, Equatable {
+  public var id: UInt32
+  public var part: UInt8
+  public var offset: UInt32
+  public var total: UInt32
+  public var bytes: Data
+  public init(id: UInt32, part: UInt8, offset: UInt32, total: UInt32, bytes: Data) {
+    self.id = id
+    self.part = part
+    self.offset = offset
+    self.total = total
+    self.bytes = bytes
+  }
+}
+
+/// How a job ended: its text output (one line per fact, as remote-cli prints them) and the files it made, in order
+/// ("page-1.png", "audio.wav", "elements.json").
+public struct JobResult: Sendable, Equatable {
+  public struct Part: Sendable, Equatable {
+    public var name: String
+    public var size: UInt32
+    public init(name: String, size: UInt32) {
+      self.name = name
+      self.size = size
+    }
+  }
+  public var id: UInt32
+  public var ok: Bool
+  public var text: String
+  public var parts: [Part]
+  public init(id: UInt32, ok: Bool, text: String, parts: [Part] = []) {
+    self.id = id
+    self.ok = ok
+    self.text = text
+    self.parts = parts
+  }
+}
+
 public enum ControlMessage: Sendable, Equatable {
   case hello(Hello)
   case pairing(PairingState)
@@ -248,6 +303,10 @@ public enum ControlMessage: Sendable, Equatable {
   case input(InputEvent)
   case ping(UInt64)
   case pong(UInt64)
+  /// A job for the host (viewer → host), its output files in parts, and its result (host → viewer).
+  case job(JobRequest)
+  case jobData(JobData)
+  case jobResult(JobResult)
   /// Ending the session; `reason` is shown to the user (empty for a plain goodbye).
   case bye(reason: String)
 }
@@ -269,6 +328,12 @@ public struct WireWriter {
   }
   public mutating func bool(_ v: Bool) { u8(v ? 1 : 0) }
   public mutating func bytes(_ d: Data) { data.append(d) }
+  /// A string with a 32-bit length prefix, for text that can run long (a job's output).
+  public mutating func longString(_ s: String) {
+    let utf8 = Data(s.utf8)
+    u32(UInt32(utf8.count))
+    data.append(utf8)
+  }
   /// A string with a 16-bit length prefix.
   public mutating func string(_ s: String) {
     let utf8 = Data(s.utf8.prefix(Int(UInt16.max)))
@@ -319,6 +384,10 @@ public struct WireReader {
   public mutating func bool() throws -> Bool { try u8() != 0 }
   public mutating func bytes(_ n: Int) throws -> Data { try take(n) }
   public mutating func rest() -> Data { (try? take(remaining)) ?? Data() }
+  public mutating func longString() throws -> String {
+    let n = Int(try u32())
+    return String(decoding: try take(n), as: UTF8.self)
+  }
   public mutating func string() throws -> String {
     let n = Int(try u16())
     return String(decoding: try take(n), as: UTF8.self)
@@ -328,7 +397,7 @@ public struct WireReader {
 extension ControlMessage {
   enum Tag: UInt8 {
     case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links, nack, streamSettings, viewport, listWindows, windows,
-      selectWindow
+      selectWindow, job, jobData, jobResult
   }
 
   public func encoded() -> Data {
@@ -345,6 +414,7 @@ extension ControlMessage {
       w.u8(h.maxFPS)
       w.u64(h.streamID)
       w.u32(h.window)
+      w.string(h.token)
     case .pairing(let p):
       w.u8(Tag.pairing.rawValue)
       switch p {
@@ -426,6 +496,28 @@ extension ControlMessage {
     case .bye(let reason):
       w.u8(Tag.bye.rawValue)
       w.string(reason)
+    case .job(let job):
+      w.u8(Tag.job.rawValue)
+      w.u32(job.id)
+      w.longString(job.command)
+    case .jobData(let part):
+      w.u8(Tag.jobData.rawValue)
+      w.u32(part.id)
+      w.u8(part.part)
+      w.u32(part.offset)
+      w.u32(part.total)
+      w.u32(UInt32(part.bytes.count))
+      w.bytes(part.bytes)
+    case .jobResult(let result):
+      w.u8(Tag.jobResult.rawValue)
+      w.u32(result.id)
+      w.bool(result.ok)
+      w.longString(result.text)
+      w.u8(UInt8(min(result.parts.count, 255)))
+      for part in result.parts.prefix(255) {
+        w.string(part.name)
+        w.u32(part.size)
+      }
     }
     return w.data
   }
@@ -445,7 +537,7 @@ extension ControlMessage {
       self = .hello(
         Hello(
           version: version, role: role, deviceName: name, codecs: codecs, maxDimension: try r.u16(), maxFPS: try r.u8(),
-          streamID: try r.u64(), window: try r.u32()))
+          streamID: try r.u64(), window: try r.u32(), token: r.remaining >= 2 ? try r.string() : ""))
     case .pairing:
       switch try r.u8() {
       case 0: self = .pairing(.pending(code: try r.string()))
@@ -502,6 +594,15 @@ extension ControlMessage {
     case .ping: self = .ping(try r.u64())
     case .pong: self = .pong(try r.u64())
     case .bye: self = .bye(reason: r.remaining > 0 ? try r.string() : "")
+    case .job: self = .job(JobRequest(id: try r.u32(), command: try r.longString()))
+    case .jobData:
+      let (id, part, offset, total) = (try r.u32(), try r.u8(), try r.u32(), try r.u32())
+      self = .jobData(JobData(id: id, part: part, offset: offset, total: total, bytes: try r.bytes(Int(try r.u32()))))
+    case .jobResult:
+      let (id, ok, text) = (try r.u32(), try r.bool(), try r.longString())
+      var parts: [JobResult.Part] = []
+      for _ in 0..<Int(try r.u8()) { parts.append(JobResult.Part(name: try r.string(), size: try r.u32())) }
+      self = .jobResult(JobResult(id: id, ok: ok, text: text, parts: parts))
     }
   }
 }
