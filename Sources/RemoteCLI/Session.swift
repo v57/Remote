@@ -130,6 +130,14 @@ final class Session: @unchecked Sendable {
     return true
   }
 
+  /// Streaming now (not closed, not still connecting).
+  var isStreaming: Bool {
+    condition.withLock {
+      if case .streaming = state { return true }
+      return false
+    }
+  }
+
   var streamInfo: StreamInfo? {
     condition.withLock {
       if case .streaming(let info) = state { return info }

@@ -3,8 +3,11 @@ import Foundation
 
 // MARK: - Output
 
+/// `serve` keeps stdout for its messages; everything else it says goes to stderr.
+nonisolated(unsafe) var sayToStandardError = false
+
 func say(_ line: String) {
-  FileHandle.standardOutput.write(Data((line + "\n").utf8))
+  (sayToStandardError ? FileHandle.standardError : FileHandle.standardOutput).write(Data((line + "\n").utf8))
 }
 
 func complain(_ line: String) {

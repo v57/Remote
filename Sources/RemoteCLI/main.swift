@@ -5,6 +5,7 @@
 //   remote-cli <host:port> [options] [command ...]      each argument is one command
 //   remote-cli <host:port> [options] --script <file>    one command per line, `#` comments, `-` reads stdin
 //   remote-cli --browse [seconds]                       lists the hosts on the local network (Bonjour)
+//   remote-cli serve <host:port> [options]              an MCP server on stdio for agents (Serve.swift)
 //
 // `remote-cli --help` lists the commands.
 #if os(macOS)
@@ -61,9 +62,12 @@ if CommandLine.arguments.dropFirst().first == "--browse" {
   say(names.isEmpty ? "no hosts" : "hosts: " + names.joined(separator: ", "))
   exit(0)
 }
+let serving = CommandLine.arguments.dropFirst().first == "serve"
+if serving { sayToStandardError = true }
 let options: Options
 do throws(Failure) {
-  options = try parseOptions(Array(CommandLine.arguments.dropFirst()))
+  options = try parseOptions(Array(CommandLine.arguments.dropFirst(serving ? 2 : 1)))
+  if serving, !options.commands.isEmpty { throw Failure("serve takes no commands; they come as tool calls", code: 2) }
 } catch {
   complain(error.message)
   exit(error.code)
@@ -92,14 +96,24 @@ do {
   exit(1)
 }
 
-let viewer = RemoteViewer(
-  deviceName: options.name, connection: QUICTransport.connect(to: options.endpoint, identity: identity),
-  trust: MemoryTrustStore(), window: options.window)
-// A link that fails mid-run (a VM's network hiccup) is reached again the same way; the stream carries on.
-let endpoint = options.endpoint
-viewer.reconnect = { QUICTransport.connect(to: endpoint, identity: identity) }
-viewer.token = options.token
-let session = Session(viewer: viewer, timeout: options.timeout, outDirectory: options.outDirectory)
+func makeSession() -> Session {
+  let viewer = RemoteViewer(
+    deviceName: options.name, connection: QUICTransport.connect(to: options.endpoint, identity: identity),
+    trust: MemoryTrustStore(), window: options.window)
+  // A link that fails mid-run (a VM's network hiccup) is reached again the same way; the stream carries on. `serve`
+  // starts a new session instead: there the host restarting (a rebuilt app) is the usual reason.
+  let endpoint = options.endpoint
+  if !serving { viewer.reconnect = { QUICTransport.connect(to: endpoint, identity: identity) } }
+  viewer.token = options.token
+  return Session(viewer: viewer, timeout: options.timeout, outDirectory: options.outDirectory)
+}
+
+if serving {
+  let server = Server(make: makeSession)
+  Thread.detachNewThread { server.run() }
+  dispatchMain()
+}
+let session = makeSession()
 
 let finishing = NSLock()
 nonisolated(unsafe) var finished = false
