@@ -101,6 +101,15 @@ uint8_t *rw_capture(void *window, int32_t *width, int32_t *height, int32_t *stri
 int32_t rw_window_bounds(void *window, int32_t *x, int32_t *y, int32_t *width, int32_t *height);
 void rw_free(void *pointer);
 
+// MARK: Sound (WASAPI loopback)
+
+/// What the default output plays, as float, on a thread of its own: chunks as the device delivers them (about every
+/// 5 ms). NULL when there's no output device or it can't be opened.
+typedef struct RWAudio RWAudio;
+typedef void (*RWAudioFn)(void *context, const float *samples, int32_t frames, int32_t channels, int32_t rate);
+RWAudio *rw_audio_start(RWAudioFn callback, void *context);
+void rw_audio_stop(RWAudio *audio);
+
 #ifdef __cplusplus
 }
 #endif

@@ -89,6 +89,13 @@ void rl_display_size(RLDisplay *display, int32_t *width, int32_t *height);
 uint8_t *rl_capture(RLDisplay *display, uint64_t window, int32_t *x, int32_t *y, int32_t *width, int32_t *height,
                     int32_t *stride);
 
+/// The default output's sound (its monitor, through libpulse-simple loaded at run time): 48 kHz stereo float in
+/// 10 ms chunks, on a thread of its own. NULL when there's no PulseAudio or PipeWire server.
+typedef struct RLAudio RLAudio;
+typedef void (*RLAudioFn)(void *context, const float *samples, int32_t frames, int32_t channels, int32_t rate);
+RLAudio *rl_audio_start(RLAudioFn callback, void *context);
+void rl_audio_stop(RLAudio *audio);
+
 /// The visible part of a window on the screen (without a GTK shadow); 0 if it's gone.
 int32_t rl_window_bounds(RLDisplay *display, uint64_t window, int32_t *x, int32_t *y, int32_t *width,
                          int32_t *height);

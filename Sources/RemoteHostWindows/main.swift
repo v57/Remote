@@ -8,10 +8,13 @@ import WinSDK
 ///
 ///     RemoteHostWindows [--port 47990] [--window <title or app> | --windows | --desktop] [--approve-all]
 ///                       [--fps 30] [--bitrate 8000000] [--max-dimension 1920] [--list]
+///                       [--token <secret>] [--host-tools]
 ///
 /// `--windows` (the default) lets viewers pick windows, each its own stream; `--window` shares one; `--desktop` the
 /// whole screen. A viewer that isn't paired yet shows a code: type y and Enter here to let it in, or pass
-/// `--approve-all` (a test VM). Must run in the signed-in desktop session (GDI capture and SendInput need it).
+/// `--approve-all` (a test VM). `--token` (or REMOTE_TOKEN) lets agents in that send it; `--host-tools` lets their
+/// jobs launch and quit apps and read their output. Must run in the signed-in desktop session (GDI capture and
+/// SendInput need it).
 
 let arguments = CommandLine.arguments.dropFirst()
 @MainActor func value(_ name: String) -> String? {
@@ -60,9 +63,12 @@ if let title = value("--window") {
   shared = WindowsWindows.list().first.flatMap { WindowsWindows.window($0.id) }
 }
 
-let configuration = RemoteHost.Configuration(
+var configuration = RemoteHost.Configuration(
   deviceName: deviceName, fingerprint: identity.fingerprint, codecs: [.h264], bitrate: bitrate, fps: fps,
   maxDimension: maxDimension, scalesResolution: false)
+// Agents connect with the token instead of pairing; host tools let their jobs launch and quit apps (a test VM).
+configuration.agentToken = value("--token") ?? ProcessInfo.processInfo.environment["REMOTE_TOKEN"]
+configuration.hostTools = arguments.contains("--host-tools")
 /// The viewers let in before, in %APPDATA%\v57\Remote.
 let trust = FileTrustStore(
   url: URL(fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"] ?? NSTemporaryDirectory())
