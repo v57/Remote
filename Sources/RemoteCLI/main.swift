@@ -12,6 +12,7 @@
 import Foundation
 import Network
 import RemoteCore
+import RemoteInspect
 import RemoteKit
 import RemoteTransport
 import Security
@@ -115,6 +116,31 @@ if serving {
 }
 let session = makeSession()
 
+/// The run's shots, each with the input before it, for `--sheet`.
+let sheetLock = NSLock()
+nonisolated(unsafe) var sheetShots: [(file: URL, action: String)] = []
+
+/// `--sheet`: the run's shots on one picture (pages when they don't fit), so an agent reads one image per run.
+func writeSheet() {
+  let shots = sheetLock.withLock { sheetShots }
+  guard options.sheet, !shots.isEmpty else { return }
+  let cells = shots.enumerated().compactMap { n, shot -> Sheet.Cell? in
+    guard let data = try? Data(contentsOf: shot.file), let picture = PNG.decode(data) else { return nil }
+    let label = "\(n + 1). \(shot.action)"
+    return Sheet.Cell(picture: picture, label: label.count > 70 ? String(label.prefix(69)) + "…" : label)
+  }
+  let pages = Sheet.pages(cells, title: nil).pages
+  for (n, page) in pages.enumerated() {
+    let url = options.outDirectory.appendingPathComponent(n == 0 ? "sheet.png" : "sheet-\(n + 1).png")
+    do {
+      try PNG.encode(page).write(to: url)
+      say("file \(url.path)")
+    } catch {
+      complain("could not write \(url.path): \(error.localizedDescription)")
+    }
+  }
+}
+
 let finishing = NSLock()
 nonisolated(unsafe) var finished = false
 
@@ -125,6 +151,7 @@ nonisolated(unsafe) var finished = false
     while true { Thread.sleep(forTimeInterval: 60) }
   }
   if let error { complain(error) }
+  writeSheet()
   session.close()
   Thread.sleep(forTimeInterval: 0.2)
   exit(code)
@@ -154,11 +181,18 @@ Thread.detachNewThread {
   } catch {
     finish(error.code, "connect failed: \(error.message)")
   }
+  var action = "at the start"
   for (text, command) in commands {
+    let before = session.lastResult
     do throws(Failure) {
       try session.run(command)
     } catch {
       finish(error.code, "\(text): \(error.message)")
+    }
+    if text.hasPrefix("shot"), let file = session.lastResult, file != before {
+      sheetLock.withLock { sheetShots.append((file, action)) }
+    } else if !text.hasPrefix("wait") {
+      action = "after " + text
     }
   }
   finish(0)

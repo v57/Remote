@@ -21,6 +21,8 @@ let usage = """
                         identity once; each new build of remote-cli makes a new one (no keychain prompt)
     --token <token>     the host's agent token (its -RemoteAgentToken; also $REMOTE_TOKEN): in without pairing
     --out <dir>         where job results go (default: a new folder in $TMPDIR/remote-cli)
+    --sheet             also join the run's shots into one picture, sheet.png (more pages when needed), each
+                        labelled with the input before it: one image to read instead of one per step
 
   commands (x y: 0...1 of the stream's whole source, or pixels of the latest frame written like 640px):
     wait <seconds>                     sleep
@@ -94,6 +96,8 @@ struct Options {
   var outDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("remote-cli")
     .appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)")
   var commands: [(text: String, command: Command)] = []
+  /// Join the run's shots into `sheet.png` at the end (`--sheet`).
+  var sheet = false
 }
 
 /// `host:port`, `[v6]:port` or a bare IPv6 address with a port after its last colon.
@@ -132,6 +136,7 @@ func parseOptions(_ arguments: [String]) throws(Failure) -> Options {
   var identity = "default"
   var token: String?
   var out: String?
+  var sheet = false
   func value(_ flag: String) throws(Failure) -> String {
     guard let v = rest.popFirst() else { throw Failure("\(flag) needs a value", code: 2) }
     return v
@@ -155,6 +160,7 @@ func parseOptions(_ arguments: [String]) throws(Failure) -> Options {
       identity = v
     case "--token": token = try value(arg)
     case "--out": out = try value(arg)
+    case "--sheet": sheet = true
     case "--timeout":
       let v = try value(arg)
       guard let t = Double(v), t > 0, t.isFinite else { throw Failure("bad timeout \(v)", code: 2) }
@@ -172,6 +178,7 @@ func parseOptions(_ arguments: [String]) throws(Failure) -> Options {
   options.window = window
   options.timeout = timeout
   options.identity = identity
+  options.sheet = sheet
   if let token { options.token = token }
   if let out { options.outDirectory = URL(fileURLWithPath: (out as NSString).expandingTildeInPath) }
   if let name { options.name = name }
