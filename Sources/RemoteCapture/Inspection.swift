@@ -23,13 +23,18 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
   private let audioQueue = DispatchQueue(label: "dev.v57.remote.inspection.audio", qos: .userInteractive)
   private var streams: [SCStream] = []
   private var onFrame: (@Sendable (PixelFrame) -> Void)?
+  /// A shared window's sharing indicator in a frame's pixels (given its width), left out when telling frames that
+  /// change from those that repeat (`PixelFrame.quiet`).
+  private let sharingIndicator: (@Sendable (Int) -> CGRect?)?
+  private var previousFingerprint: UInt64?
   private var onAudio: (@Sendable (AudioChunk) -> Void)?
 
   init(
     filter: SCContentFilter, pixelWidth: Int, pixelHeight: Int, ignoresShadows: Bool, sourceRect: CGRect? = nil,
-    audioApp: (Int32, String)?
+    audioApp: (Int32, String)?, sharingIndicator: (@Sendable (Int) -> CGRect?)? = nil
   ) {
     self.filter = filter
+    self.sharingIndicator = sharingIndicator
     self.sourceRect = sourceRect
     self.pixelWidth = pixelWidth
     self.pixelHeight = pixelHeight
@@ -108,10 +113,16 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
     CVPixelBufferLockBaseAddress(image, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
     guard let base = CVPixelBufferGetBaseAddress(image) else { return }
-    onFrame?(
-      PixelFrame(
-        base: UnsafeRawPointer(base), width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image),
-        bytesPerRow: CVPixelBufferGetBytesPerRow(image), time: time))
+    var frame = PixelFrame(
+      base: UnsafeRawPointer(base), width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image),
+      bytesPerRow: CVPixelBufferGetBytesPerRow(image), time: time)
+    // Only while a capture job runs, so the cost of reading the frame back is fine here.
+    let fingerprint = PictureFingerprint.of(
+      base: frame.base, width: frame.width, height: frame.height, bytesPerRow: frame.bytesPerRow, bytesPerPixel: 4,
+      excluding: sharingIndicator?(frame.width))
+    frame.quiet = fingerprint == previousFingerprint
+    previousFingerprint = fingerprint
+    onFrame?(frame)
   }
 
   /// Mach absolute time on `Clock` (microseconds of uptime).
@@ -187,7 +198,8 @@ extension WindowCaptureSource {
     let size = inspectionPixels
     return SCInspection(
       filter: filter, pixelWidth: size.width, pixelHeight: size.height, ignoresShadows: placement == .inPlace,
-      sourceRect: inspectionRect, audioApp: (window.processID, window.appName))
+      sourceRect: inspectionRect, audioApp: (window.processID, window.appName),
+      sharingIndicator: { [weak self] width in self?.sharingIndicatorPixels(width: width, region: .full) })
   }
 
   public func elements() -> [UIElement]? {

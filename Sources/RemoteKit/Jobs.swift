@@ -114,16 +114,24 @@ final class JobRunner: @unchecked Sendable {
       return ([line], [])
 
     case .waitIdle(let quiet, let max):
-      // Quiet: no change on screen and no input for that long.
+      // Quiet: no change on screen and no input for that long. A source that fingerprints its picture is compared
+      // poll to poll (watched for at least 100 ms), since its frames don't stop while the content stands still;
+      // for the others every frame is a change.
       let start = Clock.now()
+      var fingerprint = source.contentFingerprint()
+      var changedAt = start - Swift.min(quiet.microseconds, start) + Swift.min(quiet.microseconds, 100_000)
       while true {
         let now = Clock.now()
-        let since = Swift.max(session.lastFrameAt, session.lastInputAt)
+        if fingerprint != nil {
+          let latest = source.contentFingerprint()
+          if latest != fingerprint { (fingerprint, changedAt) = (latest, now) }
+        }
+        let since = Swift.max(fingerprint != nil ? changedAt : session.lastFrameAt, session.lastInputAt)
         if now >= since + quiet.microseconds {
           return (["ok waitidle \(Int(quiet.ms)) ms quiet after \(Int(Double(now - start) / 1000)) ms"], [])
         }
         if now - start > max.microseconds { throw Failed("still changing after \(Int(max.ms)) ms") }
-        try await Task.sleep(for: .milliseconds(10))
+        try await Task.sleep(for: .milliseconds(fingerprint != nil ? 20 : 10))
       }
 
     case .waitFor(let reference, let gone, let max):
@@ -376,7 +384,7 @@ final class JobRunner: @unchecked Sendable {
       fps: options.fps, audio: options.audio,
       onFrame: { frame in
         store.add(frame)
-        lastFrame.set(frame.time)
+        if !frame.quiet { lastFrame.set(frame.time) }
       }, onAudio: { audio.add($0) })
     let started = Clock.now()
     // The first frame is the picture before anything happens.

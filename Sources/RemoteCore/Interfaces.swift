@@ -121,12 +121,17 @@ public protocol CaptureSource: AnyObject, Sendable {
   func elements() -> [UIElement]?
   /// Makes the shared window this size in points; false where that isn't possible.
   func resize(width: Double, height: Double) async -> Bool
+  /// A hash of the latest frame's content, for waits that need to know whether the picture still changes where the
+  /// source keeps making frames of a still picture (the system's own animated decoration over a shared window).
+  /// Nil: every frame is a change.
+  func contentFingerprint() -> UInt64?
 }
 
 extension CaptureSource {
   public func inspection() -> (any InspectionSource)? { nil }
   public func elements() -> [UIElement]? { nil }
   public func resize(width: Double, height: Double) async -> Bool { false }
+  public func contentFingerprint() -> UInt64? { nil }
 }
 
 /// A source that takes the viewer's input itself instead of the host's injector (the demo pattern).
@@ -142,6 +147,9 @@ public struct PixelFrame {
   public let height: Int
   public let bytesPerRow: Int
   public let time: UInt64
+  /// It repeats the frame before, apart from the system's own window-sharing indicator over a shared window
+  /// (`PictureFingerprint`): captures that wait until idle skip these.
+  public var quiet = false
   public init(base: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int, time: UInt64) {
     self.base = base
     self.width = width

@@ -29,6 +29,22 @@ public enum AccessibilityElements {
     return out
   }
 
+  /// The frame (global points) of the pill macOS puts in the title bar of a window that's being shared, if it's there.
+  public static func sharingIndicator(pid: Int32, windowID: UInt32) -> CGRect? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    // A child of the shared window, or of a window of its own over the title bar.
+    let shared = window(of: app, id: windowID)
+    let windows = (shared.map { [$0] } ?? []) + elements(app, kAXWindowsAttribute)
+    for window in windows {
+      for child in elements(window, kAXChildrenAttribute) {
+        let names = [kAXIdentifierAttribute, kAXDescriptionAttribute, kAXTitleAttribute, "AXLabel"]
+        if names.contains(where: { string(child, $0) == "WindowSharingSessionButton" }) { return rect(child) }
+      }
+    }
+    return nil
+  }
+
   static func window(of app: AXUIElement, id: UInt32?) -> AXUIElement? {
     if let id {
       for window in elements(app, kAXWindowsAttribute) where RMPWindowIDOfElement(window) == id { return window }

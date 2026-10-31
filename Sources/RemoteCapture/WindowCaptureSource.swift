@@ -48,6 +48,9 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   /// `inPlaceWithMenus`: the window's frame on its display, in the display's points, and the task that follows it.
   private var windowRect: CGRect?
   private var follower: Task<Void, Never>?
+  /// The system's window-sharing indicator over the window (global points) and when it was last looked up.
+  private var sharingIndicator: CGRect?
+  private var sharingIndicatorCheckedAt: UInt64 = 0
   /// The content filter in use and the content's own size in pixels, for `inspection()`.
   private(set) var inspectionFilter: SCContentFilter?
   /// `inPlaceWithMenus`: the part of the display `inspectionFilter` shows that is the window.
@@ -281,6 +284,39 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       region: lock.withLock { region })
     lock.withLock { latest = frame }
     onFrame?(frame)
+  }
+
+  /// The latest frame's content apart from macOS's window-sharing indicator (`PictureFingerprint`).
+  public func contentFingerprint() -> UInt64? {
+    guard let frame = lock.withLock({ latest }) else { return 0 }
+    let image = frame.image as! CVPixelBuffer
+    return PictureFingerprint.of(image, excluding: sharingIndicatorPixels(width: frame.width, region: frame.region))
+  }
+
+  /// The window-sharing indicator in the pixels of a frame `width` wide that shows `region` of the content (nil
+  /// while it isn't there), looked up through Accessibility off the capture queue every 2 seconds.
+  func sharingIndicatorPixels(width: Int, region: NormalizedRect) -> CGRect? {
+    let now = Clock.now()
+    let (geometry, indicator, stale) = lock.withLock { () -> (CaptureGeometry?, CGRect?, Bool) in
+      let stale = now - sharingIndicatorCheckedAt > 2_000_000
+      if stale { sharingIndicatorCheckedAt = now }
+      return (currentGeometry, sharingIndicator, stale)
+    }
+    if stale {
+      let (pid, id) = (window.processID, window.id)
+      DispatchQueue.global(qos: .utility).async { [weak self] in
+        let found = AccessibilityElements.sharingIndicator(pid: pid, windowID: id)
+        self?.lock.withLock { self?.sharingIndicator = found }
+      }
+    }
+    guard let geometry, let indicator, width > 0, region.width > 0 else { return nil }
+    let originX = geometry.x + region.x * geometry.width
+    let originY = geometry.y + region.y * geometry.height
+    let scale = Double(width) / (region.width * geometry.width)
+    let area = indicator.insetBy(dx: -4, dy: -4)
+    return CGRect(
+      x: (area.minX - originX) * scale, y: (area.minY - originY) * scale, width: area.width * scale,
+      height: area.height * scale)
   }
 }
 
