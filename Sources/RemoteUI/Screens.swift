@@ -46,15 +46,13 @@ public struct SessionView: View {
       }
     }
     #if os(macOS) || os(Linux) || os(Windows)
-    // The kit's title and tools in the system toolbar (no sidebar for the kit's own bar to sit beside).
+    // The kit's title and tools in the system toolbar: the kit's own bar would run the picture up under it and fade
+    // the window's ground over the black video.
     .toolbar {
       KitToolbarItem(placement: .navigation) {
         KitTitle(session.title, meta: titleMeta, systemImage: "display", status: status).padding(.leading, 6)
       }
-      #if os(macOS)
-      // Keeps the tools at the trailing edge on macOS 26, as the kit's own bar does.
-      if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
-      #endif
+      KitToolbarTitleSpace()
       KitToolbarItem {
         ToolGroup(iconOnly: true) { controls }
       }
@@ -237,9 +235,8 @@ struct SessionStatus: View {
           systemImage: "checkmark.shield", title: "Approve this device on \(hostName)",
           message: "Check that it shows the same code.", status: .working
         ) {
-          // The code to compare at full size (an empty state's actions are small).
-          KitSafetyCode(code, groupSize: 3, columns: 2).controlSize(.regular)
-        }
+          KitSafetyCode(code, groupSize: 3, columns: 2)
+        } actions: {}
       case .waitingForStream, .streaming:
         EmptyState(systemImage: "display", title: "Starting the stream…", status: .working)
       case .closed(let reason):
@@ -360,8 +357,9 @@ public struct HostPanel: View {
             KitPicker(
               "Window", selection: $controller.windowID,
               options: [(controller.source == .window ? "Choose…" : "The frontmost", UInt32?.none)]
-                + controller.windows.map { (Self.shortened($0.displayName), Optional($0.id)) }
+                + controller.windows.map { ($0.displayName, Optional($0.id)) }
             )
+            .kitPickerMaxWidth(240)
             .disabled(controller.isSharing)
           }
           #if os(macOS)
@@ -436,11 +434,6 @@ public struct HostPanel: View {
   private static let thisDevice = "This computer"
   private static let thisDeviceInSentence = "this computer"
   #endif
-
-  /// A window's name short enough for the picker, which is as wide as its value.
-  private static func shortened(_ name: String) -> String {
-    name.count > 36 ? String(name.prefix(35)) + "…" : name
-  }
 
   private var statusText: String {
     switch controller.state {
