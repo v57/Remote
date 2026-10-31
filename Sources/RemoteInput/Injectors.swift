@@ -234,7 +234,12 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
         target = Self.window(of: pid, at: p) ?? fallbackTarget(geometry)
         clickGroup = Int64(Clock.now() & 0x7FFF_FFFF)
         if let target { makeKey(pid: pid, window: target.id) }
-        if button == .left, clicks <= 1, let element = Self.webElement(of: pid, at: p) {
+        // An app in the background takes a raw left click in a normal window as a first click (it only brings the
+        // window forward), so anything pressable there is pressed instead; menus and popovers take raw clicks.
+        let firstClick =
+          NSRunningApplication(processIdentifier: pid)?.isActive == false
+          && target.map { Self.level(of: $0.id) == 0 } ?? false
+        if button == .left, clicks <= 1, let element = Self.webElement(of: pid, at: p, orAnyWhere: firstClick) {
           pendingPress = (element, p, target)
           buttons.insert(button)
           return
@@ -319,9 +324,12 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
     return (id, Self.frame(of: id) ?? CGRect(x: g.x, y: g.y, width: g.width, height: g.height))
   }
 
-  /// Hands key status to `window` inside its app once (again when another of its windows is clicked).
+  /// Hands key status to `window` inside its app once (again when another of its windows is clicked). Only a normal
+  /// window: a click on a menu or popover (a window of a higher level) leaves the key window as it is, as a real click
+  /// does, since the kit's menus close when the window they came from resigns key.
   private func makeKey(pid: Int32, window: UInt32) {
     if let current = keyWindow, current.pid == pid, current.window == window { return }
+    guard Self.level(of: window) == 0 else { return }
     let currentKey = Self.focusedWindow(of: pid) ?? 0
     if currentKey != window {
       _ = RMPMakeKeyWindowWithoutActivating(pid, window, currentKey)
@@ -356,6 +364,12 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
     return nil
   }
 
+  /// A window's level (layer): 0 for normal windows, higher for menus, popovers and panels above them.
+  static func level(of window: UInt32) -> Int? {
+    let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
+    return info.first?[kCGWindowLayer as String] as? Int
+  }
+
   static func frame(of window: UInt32) -> CGRect? {
     let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
     guard let boundsDict = info.first?[kCGWindowBounds as String] as? NSDictionary else { return nil }
@@ -363,8 +377,9 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
   }
 
   /// The pressable element (a link, button, field, or anything the page made clickable) under `point`, when it's in
-  /// a web page; nil elsewhere, where raw clicks work.
-  static func webElement(of pid: Int32, at point: CGPoint) -> AXUIElement? {
+  /// a web page; nil elsewhere, where raw clicks work. With `orAnyWhere`, outside web pages too (the nearest pressable
+  /// element in its window): a background app's SwiftUI and AppKit views ignore a raw first click as well.
+  static func webElement(of pid: Int32, at point: CGPoint, orAnyWhere: Bool = false) -> AXUIElement? {
     let app = AXUIElementCreateApplication(pid)
     var hit: AXUIElement?
     // WebKit builds its accessibility tree when first asked, in the background: the first hit tests fail or find only
@@ -389,10 +404,11 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
       guard let current = element else { break }
       let role = string(current, kAXRoleAttribute)
       if role == "AXWebArea" { return pressable }
+      if role == "AXWindow" { break }
       if pressable == nil, isPressable(current, role: role) { pressable = current }
       element = parent(current)
     }
-    return nil
+    return orAnyWhere ? pressable : nil
   }
 
   /// Apps whose accessibility tree has answered a hit test.
