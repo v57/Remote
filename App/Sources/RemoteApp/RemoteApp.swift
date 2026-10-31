@@ -15,7 +15,7 @@ public struct RemoteApp: App {
       HomeView(host: host, sessions: sessions)
         .componentKit()
     }
-    .windowResizability(.contentSize)
+    .windowResizability(.contentMinSize)
 
     WindowGroup("Session", id: "session", for: UUID.self) { $id in
       if let id, let session = sessions.session(id) {
@@ -29,6 +29,7 @@ public struct RemoteApp: App {
   }
 }
 
+/// The main window: sharing this Mac, then the hosts to connect to, as a column of form cards on the panel ground.
 struct HomeView: View {
   let host: HostController
   let sessions: SessionStore
@@ -36,14 +37,16 @@ struct HomeView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 24) {
+      VStack(alignment: .leading, spacing: 18) {
         HostPanel(controller: host)
         HostList { connect($0) }
       }
-      .padding(20)
+      .padding(24)
+      .frame(maxWidth: 560)
+      .frame(maxWidth: .infinity)
     }
-    .frame(width: 480)
-    .frame(minHeight: 420)
+    .kitPane(.secondary)
+    .frame(minWidth: 440, idealWidth: 480, minHeight: 420, idealHeight: 560)
     .task { DebugLaunch.apply(host: host, connect: connect) }
   }
 

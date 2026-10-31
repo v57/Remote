@@ -37,24 +37,40 @@ public struct SessionView: View {
       .ignoresSafeArea()
       if case .streaming(let info) = session.state {
         if showsStats {
-          StatsBadge(stats: session.stats, info: info, presenter: session.presenter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(8)
+          StatsBadge(stats: session.stats, info: info, presenter: session.presenter)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .padding(KitMetrics.gutter)
         }
       } else {
         SessionStatus(state: session.state, hostName: session.host.name)
       }
     }
     #if os(macOS) || os(Linux) || os(Windows)
-    .toolbar { ToolbarItemGroup { controls } }
+    // The kit's title and tools in the system toolbar (no sidebar for the kit's own bar to sit beside).
+    .toolbar {
+      KitToolbarItem(placement: .navigation) {
+        KitTitle(session.title, meta: titleMeta, systemImage: "display", status: status).padding(.leading, 6)
+      }
+      #if os(macOS)
+      // Keeps the tools at the trailing edge on macOS 26, as the kit's own bar does.
+      if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
+      #endif
+      KitToolbarItem {
+        ToolGroup(iconOnly: true) { controls }
+      }
+    }
+    .kitHidesSystemTitle()
     #else
     .overlay(alignment: .topLeading) {
-      HStack(spacing: 8) {
-        if let onClose { Button("Close", systemImage: "xmark", action: onClose).labelStyle(.iconOnly).buttonStyle(.kit) }
-        Button("Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
-          .labelStyle(.iconOnly).buttonStyle(.kit)
-        touchControls
-        controls
+      HStack(spacing: KitMetrics.gutter) {
+        ToolGroup(iconOnly: true) {
+          if let onClose { Button("Close", systemImage: "xmark", action: onClose) }
+          Button("Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }.kitToolOn(showsKeyboard)
+        }
+        ToolGroup { touchControls }
+        ToolGroup(iconOnly: true) { controls }
       }
-      .padding(8)
+      .padding(KitMetrics.gutter)
     }
     #endif
     .background(Color.black)
@@ -64,7 +80,21 @@ public struct SessionView: View {
     }
   }
 
-  /// Touch or trackpad, and in touch mode which button a tap presses.
+  /// The title's status line: the host, when the stream is named after one of its windows.
+  private var titleMeta: [String] {
+    session.title == session.host.name ? [] : [session.host.name]
+  }
+
+  /// The title's live icon: working until the stream starts, failed once it closed.
+  private var status: WorkStatus {
+    switch session.state {
+    case .connecting, .pairing, .waitingForStream: .working
+    case .streaming: .idle
+    case .closed(let reason): .failed(reason)
+    }
+  }
+
+  /// Touch or trackpad, and in touch mode which button a tap presses (the right one while on).
   @ViewBuilder private var touchControls: some View {
     Button(
       touchMode == .touch ? "Touch" : "Trackpad",
@@ -72,28 +102,27 @@ public struct SessionView: View {
     ) {
       touchMode = touchMode == .touch ? .trackpad : .touch
     }
-    .buttonStyle(.kit)
-    .help("Touch: tap where you click. Trackpad: move a cursor as on a Mac trackpad.")
+    .kitHelp("Touch: tap where you click. Trackpad: move a cursor as on a Mac trackpad.")
     if touchMode == .touch {
-      if usesRightButton {
-        Button("Right click", systemImage: "computermouse.fill") { usesRightButton = false }.buttonStyle(.kitPrimary)
-      } else {
-        Button("Left click", systemImage: "computermouse") { usesRightButton = true }.buttonStyle(.kit)
-      }
+      Button(
+        usesRightButton ? "Right click" : "Left click",
+        systemImage: usesRightButton ? "computermouse.fill" : "computermouse"
+      ) { usesRightButton.toggle() }
+      .kitToolOn(usesRightButton)
     }
   }
 
   @ViewBuilder private var controls: some View {
     if session.isZoomed {
       Button("Fit", systemImage: "arrow.down.right.and.arrow.up.left") { session.resetZoom() }
-        .labelStyle(.iconOnly).buttonStyle(.kit).help("Show all of it")
+        .kitHelp("Show all of it")
     }
     Button("Windows", systemImage: "macwindow.on.rectangle") { showsWindows = true }
-      .labelStyle(.iconOnly).buttonStyle(.kit).help("The host's windows")
+      .kitHelp("The host's windows")
     Button("Stream", systemImage: "slider.horizontal.3") { showsSettings = true }
-      .labelStyle(.iconOnly).buttonStyle(.kit).help("Resolution, bitrate, frame rate and codec")
+      .kitHelp("Resolution, bitrate, frame rate and codec")
     Button("Stats", systemImage: "gauge.with.dots.needle.33percent") { showsStats.toggle() }
-      .labelStyle(.iconOnly).buttonStyle(.kit)
+      .kitToolOn(showsStats)
   }
 }
 
@@ -192,66 +221,59 @@ struct WindowsSheet: View {
   }
 }
 
+/// The session's state until frames arrive, on a card over the picture: connecting, the pairing code to compare,
+/// starting, or why it closed.
 struct SessionStatus: View {
   let state: RemoteViewer.State
   let hostName: String
 
   var body: some View {
-    VStack(spacing: 16) {
+    Group {
       switch state {
       case .connecting:
-        LiveIcon(systemImage: "display", status: .working, size: 48)
-        Text("Connecting to \(hostName)…").kitFont(.headline)
+        EmptyState(systemImage: "display", title: "Connecting to \(hostName)…", status: .working)
       case .pairing(let code):
-        LiveIcon(systemImage: "checkmark.shield", status: .working, size: 48)
-        Text("Approve this device on \(hostName)").kitFont(.headline)
-        Text("Check that it shows the same code.").kitFont(.caption)
-        PairingCodeView(code: code)
+        EmptyState(
+          systemImage: "checkmark.shield", title: "Approve this device on \(hostName)",
+          message: "Check that it shows the same code.", status: .working
+        ) {
+          // The code to compare at full size (an empty state's actions are small).
+          KitSafetyCode(code, groupSize: 3, columns: 2).controlSize(.regular)
+        }
       case .waitingForStream, .streaming:
-        LiveIcon(systemImage: "display", status: .working, size: 48)
-        Text("Starting the stream…").kitFont(.headline)
+        EmptyState(systemImage: "display", title: "Starting the stream…", status: .working)
       case .closed(let reason):
-        LiveIcon(systemImage: "display", status: .failed(reason), size: 48)
-        Text("Disconnected").kitFont(.headline)
-        if let reason { Text(reason).kitFont(.caption).multilineTextAlignment(.center) }
+        EmptyState(systemImage: "display", title: "Disconnected", message: reason, status: .failed(reason))
       }
     }
-    .padding(24)
+    .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: 360)
     .kitSurface(.card)
   }
 }
 
-/// The six-digit pairing code as two groups of three (KitSafetyCode groups by five).
-struct PairingCodeView: View {
-  let code: String
-
-  var body: some View {
-    let digits = Array(code.filter { $0.isASCII && $0.isNumber })
-    KitSafetyCode(groups: stride(from: 0, to: digits.count, by: 3).map { String(digits[$0..<min($0 + 3, digits.count)]) })
-  }
-}
-
+/// The stream's figures, over the picture's corner (Stats).
 struct StatsBadge: View {
   let stats: RemoteViewer.Stats
   let info: StreamInfo
   let presenter: FramePresenter
 
   var body: some View {
-    VStack(alignment: .trailing, spacing: 2) {
-      Text("\(stats.framesPerSecond) fps")
-      Text("\(info.width)×\(info.height) \(presenter.upscales ? "MetalFX" : presenter.renderer.rawValue)")
-      Text(String(format: "%.1f Mbps", Double(stats.bitsPerSecond) / 1_000_000))
-      if let rtt = stats.roundTrip { Text(String(format: "%.1f ms", rtt)) }
-      if stats.lossRate > 0 { Text(String(format: "%.1f%% loss", stats.lossRate * 100)) }
-      if stats.repairedFrames > 0 { Text("\(stats.repairedFrames) repaired") }
-      if stats.resentFrames > 0 { Text("\(stats.resentFrames) resent") }
-      if stats.lostFrames > 0 { Text("\(stats.lostFrames) lost") }
+    KitStatusPill {
+      VStack(alignment: .trailing, spacing: 2) {
+        Text("\(stats.framesPerSecond) fps")
+        Text("\(info.width)×\(info.height) \(presenter.upscales ? "MetalFX" : presenter.renderer.rawValue)")
+        Text(String(format: "%.1f Mbps", Double(stats.bitsPerSecond) / 1_000_000))
+        if let rtt = stats.roundTrip { Text(String(format: "%.1f ms", rtt)) }
+        if stats.lossRate > 0 { Text(String(format: "%.1f%% loss", stats.lossRate * 100)) }
+        if stats.repairedFrames > 0 { Text("\(stats.repairedFrames) repaired") }
+        if stats.resentFrames > 0 { Text("\(stats.resentFrames) resent") }
+        if stats.lostFrames > 0 { Text("\(stats.lostFrames) lost") }
+      }
+      .kitFont(.caption)
+      .monospacedDigit()
     }
-    .kitFont(.caption)
-    .monospacedDigit()
-    .padding(8)
-    .kitSurface(.card)
+    .environment(\.colorScheme, .dark)
   }
 }
 
@@ -323,11 +345,9 @@ public struct HostPanel: View {
             .toggleStyle(.kitSwitch)
         }
         FormRow("Source", help: "What viewers see", systemImage: "display", hue: .indigo) {
-          Picker("Source", selection: $controller.source) {
-            ForEach(HostController.Source.allCases) { Text($0.rawValue).tag($0) }
-          }
-          .labelsHidden()
-          .fixedSize()
+          KitPicker(
+            "Source", selection: $controller.source, options: HostController.Source.allCases.map { ($0.rawValue, $0) }
+          )
           .disabled(controller.isSharing)
         }
         if controller.source == .window || controller.source == .anyWindow {
@@ -337,12 +357,11 @@ public struct HostPanel: View {
               ? "Only this window is shared and controlled" : "The first stream's window; viewers pick others",
             systemImage: "macwindow", hue: .orange
           ) {
-            Picker("Window", selection: $controller.windowID) {
-              Text(controller.source == .window ? "Choose…" : "The frontmost").tag(UInt32?.none)
-              ForEach(controller.windows) { Text($0.displayName).lineLimit(1).tag(Optional($0.id)) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 220)
+            KitPicker(
+              "Window", selection: $controller.windowID,
+              options: [(controller.source == .window ? "Choose…" : "The frontmost", UInt32?.none)]
+                + controller.windows.map { (Self.shortened($0.displayName), Optional($0.id)) }
+            )
             .disabled(controller.isSharing)
           }
           #if os(macOS)
@@ -403,7 +422,7 @@ public struct HostPanel: View {
         set: { if !$0 { controller.pendingRequest?.deny(); controller.pendingRequest = nil } }),
       message: "Check that it shows the same code.", systemImage: "checkmark.shield", confirm: "Allow"
     ) {
-      PairingCodeView(code: controller.pendingRequest?.code ?? "")
+      KitSafetyCode(controller.pendingRequest?.code ?? "", groupSize: 3, columns: 2)
     } action: {
       controller.pendingRequest?.approve()
       controller.pendingRequest = nil
@@ -417,6 +436,11 @@ public struct HostPanel: View {
   private static let thisDevice = "This computer"
   private static let thisDeviceInSentence = "this computer"
   #endif
+
+  /// A window's name short enough for the picker, which is as wide as its value.
+  private static func shortened(_ name: String) -> String {
+    name.count > 36 ? String(name.prefix(35)) + "…" : name
+  }
 
   private var statusText: String {
     switch controller.state {

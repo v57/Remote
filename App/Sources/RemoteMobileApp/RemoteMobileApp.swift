@@ -110,7 +110,8 @@ public struct RemoteMobileApp: App {
   }
 }
 
-/// The streams to one host as tabs over the picture: the front one streams, the others wait paused on the host.
+/// The streams to one host as tabs over the picture (the kit's tab strip, shown once there are two): the front one
+/// streams, the others wait paused on the host.
 struct StreamTabs: View {
   let streams: [ViewerSession]
   @Binding var front: UUID?
@@ -120,16 +121,11 @@ struct StreamTabs: View {
   var body: some View {
     VStack(spacing: 0) {
       if streams.count > 1 {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 6) {
-            ForEach(streams) { stream in
-              StreamTab(stream: stream, isFront: stream.id == front, select: { front = stream.id }, close: { close(stream) })
-            }
-          }
-          .padding(.horizontal, 8)
-          .padding(.vertical, 6)
-        }
-        .background(Color.black)
+        KitTabStrip(
+          tabs: streams.map { KitTab(id: $0.id, title: $0.title, systemImage: "macwindow") }, selection: $front,
+          onClose: { id in if let stream = streams.first(where: { $0.id == id }) { close(stream) } }
+        )
+        .padding(.top, KitMetrics.gutter)
       }
       if let stream = streams.first(where: { $0.id == front }) ?? streams.first {
         SessionView(session: stream, onClose: { close(stream) }, openWindow: openWindow)
@@ -137,25 +133,6 @@ struct StreamTabs: View {
       }
     }
     .background(Color.black)
-  }
-}
-
-/// One stream's tab: its window's title, and a close button.
-struct StreamTab: View {
-  let stream: ViewerSession
-  let isFront: Bool
-  let select: () -> Void
-  let close: () -> Void
-
-  var body: some View {
-    HStack(spacing: 4) {
-      if isFront {
-        Button(stream.title, action: select).buttonStyle(.kitPrimary)
-      } else {
-        Button(stream.title, action: select).buttonStyle(.kit)
-      }
-      Button("Close", systemImage: "xmark", action: close).labelStyle(.iconOnly).buttonStyle(.kit)
-    }
   }
 }
 #endif
