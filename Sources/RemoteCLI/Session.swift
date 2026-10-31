@@ -19,6 +19,11 @@ final class Session: @unchecked Sendable {
   private var frameCount = 0
   /// `frameCount` when the host last announced the stream (a new size, codec or window).
   private var framesAtAnnouncement = 0
+  /// The video is paused once the first frame is here, until a command needs live frames (screenshot, waitframe,
+  /// zoom, settings, select): jobs take their own pictures on the host, which keeps capturing but stops encoding, so
+  /// a run of shots, clicks and waits costs neither side a 60 fps stream. `viewport` is what to show when it resumes.
+  private var videoPaused = false
+  private var viewport = NormalizedRect.full
   private var windows: [WindowInfo]?
   /// The mode the host puts this session's input in, when it lets viewers choose.
   private var inputMode: InputMode?
@@ -164,6 +169,17 @@ final class Session: @unchecked Sendable {
     }
     // The stream is useful once a picture is here (pixel coordinates and screenshots need it).
     try wait(timeout, "the first frame") { frameCount > 0 }
+    videoPaused = true
+    viewer.setViewport(.none)
+  }
+
+  /// Resumes the paused video and waits for a frame of it (the host sends a keyframe on resuming).
+  private func resumeVideo() throws(Failure) {
+    guard videoPaused else { return }
+    videoPaused = false
+    let start = condition.withLock { frameCount }
+    viewer.setViewport(viewport)
+    try wait(timeout, "the stream to resume") { frameCount > start }
   }
 
   func close() {
@@ -222,12 +238,14 @@ final class Session: @unchecked Sendable {
       emit("ok wait \(fmt(s))")
 
     case .waitFrame:
+      try resumeVideo()
       let start = condition.withLock { frameCount }
       try wait(timeout, "a new frame") { frameCount > start }
       let f = condition.withLock { frame! }
       emit("ok waitframe \(f.width)x\(f.height)")
 
     case .screenshot(let path):
+      try resumeVideo()
       let f = try latestFrame()
       try Self.writePNG(f, to: path)
       emit("ok screenshot \(path) \(f.width)x\(f.height)")
@@ -328,6 +346,8 @@ final class Session: @unchecked Sendable {
       try run(command, to: path)
 
     case .select(let id):
+      // The host shows a new window whole and streaming.
+      (videoPaused, viewport) = (false, .full)
       viewer.selectWindow(id)
       // The host may announce the window with a frame of the old one still in flight: wait for a picture of the
       // window's shape at the announced size.
@@ -366,6 +386,7 @@ final class Session: @unchecked Sendable {
       )
 
     case .settings(let settings):
+      try resumeVideo()
       viewer.setSettings(settings)
       let codec = settings.codec.map { "\($0)" } ?? "auto"
       // Wait until the host streams what was asked for (codec, frame rate and bitrate cap when given), so a
@@ -454,6 +475,7 @@ final class Session: @unchecked Sendable {
 
   /// Sends the viewport and waits for a frame that shows it, so later pixel coordinates and screenshots match.
   private func zoom(to rect: NormalizedRect) throws(Failure) {
+    (videoPaused, viewport) = (false, rect)
     viewer.setViewport(rect)
     func close(_ a: NormalizedRect, _ b: NormalizedRect) -> Bool {
       abs(a.x - b.x) < 0.01 && abs(a.y - b.y) < 0.01 && abs(a.width - b.width) < 0.01
