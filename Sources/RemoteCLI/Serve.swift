@@ -75,7 +75,10 @@ final class Server: @unchecked Sendable {
     Remote shows and drives an app on a Remote host (a Mac, or a Windows or Linux VM) for testing apps. Call the \
     remote tool with commands, one per line as remote-cli takes them: shot for exact stills, capture … then click \
     "Button" for animations as one frame sheet (audio adds the sound's timeline), elements for what's on screen, \
-    compare and measure for UI adjustments. The session stays open between calls.
+    compare and measure for UI adjustments. The session stays open between calls. A Mac host puts input into its \
+    window in the background, which never drives hover: to check hover, tooltips or drags, run input mouse first \
+    (the window comes forward and the Mac's own pointer moves, so whoever is at the Mac sees it), then input \
+    background to hand the Mac back.
     """
 
   static var tool: [String: Any] {
