@@ -9,6 +9,7 @@ import Testing
         Hello(
           role: .viewer, deviceName: "iPad Pro", codecs: [.hevc, .h264], maxDimension: 2732, maxFPS: 120,
           streamID: 0xDEAD_BEEF_0123, window: 4711)),
+      .hello(Hello(role: .viewer, deviceName: "remote-cli", codecs: [.hevc], token: "t0k3n", paused: true)),
       .streamSettings(StreamSettings(maxDimension: 1920, maxBitrate: 12_000_000, fps: 30, codec: .h264)),
       .streamSettings(.automatic),
       .viewport(NormalizedRect(x: 0.2, y: 0.4, width: 0.6, height: 0.2)),

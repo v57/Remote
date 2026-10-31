@@ -31,6 +31,11 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private let queue = DispatchQueue(label: "dev.v57.remote.window-capture", qos: .userInteractive)
   private let lock = NSLock()
   private var stream: SCStream?
+  /// `setPaused`: whether frames are wanted, whether the source is set up (the stream can start), and whether a
+  /// call is busy starting or stopping the stream.
+  private var paused = false
+  private var ready = false
+  private var reconciling = false
   private var latest: VideoFrame?
   private var currentGeometry: CaptureGeometry?
   private var onFrame: (@Sendable (VideoFrame) -> Void)?
@@ -80,7 +85,13 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   }
 
   public var lastFrame: VideoFrame? { lock.withLock { latest } }
-  public var geometry: CaptureGeometry? { lock.withLock { currentGeometry } }
+  public var geometry: CaptureGeometry? {
+    // A window captured in place learns where it is from its frames: while paused, from the window server.
+    if placement == .inPlace, lock.withLock({ paused && ready }), let frame = HostWindows.frame(of: window.id) {
+      setGeometry(frame, displayID: lock.withLock { currentGeometry?.displayID } ?? CGMainDisplayID())
+    }
+    return lock.withLock { currentGeometry }
+  }
 
   public func start(_ settings: CaptureSettings, onFrame: @escaping @Sendable (VideoFrame) -> Void) async throws {
     self.onFrame = onFrame
@@ -155,17 +166,67 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       contentSize = display.pointSize
       setGeometry(display.bounds, displayID: display.displayID)
     }
-    let config = configuration(settings)
     lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
     inspectionFilter = filter
     inspectionRect = lock.withLock { windowRect }
-    let stream = SCStream(filter: filter, configuration: config, delegate: self)
+    let paused = lock.withLock { () -> Bool in
+      ready = true
+      return self.paused
+    }
+    if !paused { try await startStream() }
+  }
+
+  private func startStream() async throws {
+    guard let filter = inspectionFilter else { return }
+    let settings = lock.withLock { self.settings }
+    let stream = SCStream(filter: filter, configuration: configuration(settings), delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
-    self.stream = stream
+    lock.withLock { self.stream = stream }
     // Settings that came while starting (the viewer's zoom and frame rate arrive with its approval).
     let latest = lock.withLock { self.settings }
     if latest != settings { await update(latest) }
+  }
+
+  /// Stops the stream (the screen composes nothing for it) and starts it again; the filter, the geometry and the
+  /// window follower stay, so shots, elements and input carry on. Called before `start`, the source starts paused.
+  public func setPaused(_ paused: Bool) async {
+    let leads = lock.withLock { () -> Bool in
+      self.paused = paused
+      if reconciling { return false }
+      reconciling = true
+      return true
+    }
+    guard leads else { return }  // the call that's busy picks up the new wish
+    while true {
+      let (wanted, running, ready) = lock.withLock { (self.paused, stream != nil, self.ready) }
+      if !ready || wanted != running {
+        let settled = lock.withLock { () -> Bool in
+          guard self.paused == wanted else { return false }
+          reconciling = false
+          return true
+        }
+        if settled { return }
+        continue
+      }
+      if wanted {
+        let stream = lock.withLock { () -> SCStream? in
+          defer { self.stream = nil }
+          return self.stream
+        }
+        try? await stream?.stopCapture()
+        remoteLog("capture", "paused \(name)")
+      } else {
+        do {
+          try await startStream()
+          remoteLog("capture", "resumed \(name)")
+        } catch {
+          remoteLog("capture", "couldn't resume \(name): \(error)")
+          lock.withLock { reconciling = false }
+          return
+        }
+      }
+    }
   }
 
   public func update(_ settings: CaptureSettings) async {

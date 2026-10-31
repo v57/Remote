@@ -161,6 +161,9 @@ public final class RemoteViewer: @unchecked Sendable {
 
   /// The part of the source on screen: the host sends only that, at full detail. `.none` pauses the stream (it's
   /// hidden behind another one).
+  /// Before `start`: the video starts paused (`Hello.paused`), until `setViewport` shows some of it.
+  public func startPaused() { lock.withLock { viewport = .none } }
+
   public func setViewport(_ rect: NormalizedRect) {
     let changed = lock.withLock { () -> Bool in
       defer { viewport = rect }
@@ -338,7 +341,8 @@ public final class RemoteViewer: @unchecked Sendable {
       .hello(
         Hello(
           role: .viewer, deviceName: deviceName, codecs: codecs, maxDimension: UInt16(maxDimension),
-          maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window }, token: token)))
+          maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window }, token: token,
+          paused: lock.withLock { viewport.isEmpty })))
   }
 
   /// Asks the host to run a job (one command line of RemoteInspect's job language); the answer comes to

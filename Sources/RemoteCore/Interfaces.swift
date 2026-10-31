@@ -125,6 +125,9 @@ public protocol CaptureSource: AnyObject, Sendable {
   /// source keeps making frames of a still picture (the system's own animated decoration over a shared window).
   /// Nil: every frame is a change.
   func contentFingerprint() -> UInt64?
+  /// Stops making frames while nobody watches the video and no wait needs them, and starts again; what jobs need
+  /// stays (the content's geometry and its inspection). Sources that can't pause keep making frames.
+  func setPaused(_ paused: Bool) async
 }
 
 extension CaptureSource {
@@ -132,6 +135,7 @@ extension CaptureSource {
   public func elements() -> [UIElement]? { nil }
   public func resize(width: Double, height: Double) async -> Bool { false }
   public func contentFingerprint() -> UInt64? { nil }
+  public func setPaused(_ paused: Bool) async {}
 }
 
 /// A source that takes the viewer's input itself instead of the host's injector (the demo pattern).

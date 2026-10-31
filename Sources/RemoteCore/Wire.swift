@@ -36,10 +36,14 @@ public struct Hello: Sendable, Equatable {
   /// A secret the host was told to accept (its agent token): a viewer that knows it is approved without asking,
   /// so a rebuilt remote-cli (a new identity each build) runs unattended. Empty: none.
   public var token: String
+  /// The viewer starts with the video paused (an agent's jobs take their own pictures): the host announces the
+  /// stream without capturing it until the viewer shows a viewport. A host that doesn't know it streams as usual.
+  public var paused: Bool
 
   public init(
     version: UInt16 = Hello.protocolVersion, role: Role, deviceName: String, codecs: [VideoCodec],
-    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0, token: String = ""
+    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0, token: String = "",
+    paused: Bool = false
   ) {
     self.version = version
     self.role = role
@@ -50,6 +54,7 @@ public struct Hello: Sendable, Equatable {
     self.streamID = streamID
     self.window = window
     self.token = token
+    self.paused = paused
   }
 }
 
@@ -427,6 +432,7 @@ extension ControlMessage {
       w.u64(h.streamID)
       w.u32(h.window)
       w.string(h.token)
+      w.u8(h.paused ? 1 : 0)
     case .pairing(let p):
       w.u8(Tag.pairing.rawValue)
       switch p {
@@ -552,7 +558,8 @@ extension ControlMessage {
       self = .hello(
         Hello(
           version: version, role: role, deviceName: name, codecs: codecs, maxDimension: try r.u16(), maxFPS: try r.u8(),
-          streamID: try r.u64(), window: try r.u32(), token: r.remaining >= 2 ? try r.string() : ""))
+          streamID: try r.u64(), window: try r.u32(), token: r.remaining >= 2 ? try r.string() : "",
+          paused: r.remaining >= 1 ? try r.u8() != 0 : false))
     case .pairing:
       switch try r.u8() {
       case 0: self = .pairing(.pending(code: try r.string()))

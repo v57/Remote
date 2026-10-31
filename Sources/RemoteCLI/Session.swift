@@ -19,9 +19,10 @@ final class Session: @unchecked Sendable {
   private var frameCount = 0
   /// `frameCount` when the host last announced the stream (a new size, codec or window).
   private var framesAtAnnouncement = 0
-  /// The video is paused once the first frame is here, until a command needs live frames (screenshot, waitframe,
-  /// zoom, settings, select): jobs take their own pictures on the host, which keeps capturing but stops encoding, so
-  /// a run of shots, clicks and waits costs neither side a 60 fps stream. `viewport` is what to show when it resumes.
+  /// The video starts paused, until a command needs live frames (screenshot, waitframe, pixel coordinates, zoom,
+  /// settings, select): jobs take their own pictures on the host, which captures nothing for the video meanwhile,
+  /// so a run of shots, clicks and waits costs neither side a 60 fps stream. `viewport` is what to show when it
+  /// resumes.
   private var videoPaused = false
   private var viewport = NormalizedRect.full
   private var windows: [WindowInfo]?
@@ -162,15 +163,13 @@ final class Session: @unchecked Sendable {
   // MARK: Connecting
 
   func connect() throws(Failure) {
+    videoPaused = true
+    viewer.startPaused()
     viewer.start()
     try wait(timeout, "the host to start the stream") {
       if case .streaming = state { return true }
       return false
     }
-    // The stream is useful once a picture is here (pixel coordinates and screenshots need it).
-    try wait(timeout, "the first frame") { frameCount > 0 }
-    videoPaused = true
-    viewer.setViewport(.none)
   }
 
   /// Resumes the paused video and waits for a frame of it (the host sends a keyframe on resuming).
@@ -189,6 +188,7 @@ final class Session: @unchecked Sendable {
   // MARK: Running commands
 
   private func latestFrame() throws(Failure) -> VideoFrame {
+    if condition.withLock({ frame == nil }) { try resumeVideo() }
     try wait(timeout, "a frame") { frame != nil }
     return condition.withLock { frame! }
   }

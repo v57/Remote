@@ -175,7 +175,7 @@ Thread.detachNewThread {
     try session.connect()
     if let info = session.streamInfo {
       say(
-        "ok connected \(info.codec) \(info.width)x\(info.height) source=\(info.sourceWidth)x\(info.sourceHeight) window=\(info.window) title=\(quoted(info.title))"
+        "ok connected \(info.codec) \(info.width == 0 ? "paused" : "\(info.width)x\(info.height)") source=\(info.sourceWidth)x\(info.sourceHeight) window=\(info.window) title=\(quoted(info.title))"
       )
     }
   } catch {

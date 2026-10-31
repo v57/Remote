@@ -13,6 +13,8 @@ protocol JobSession: AnyObject, Sendable {
   var lastFrameAt: UInt64 { get }
   var lastInputAt: UInt64 { get }
   func noteInput(at time: UInt64)
+  /// Keeps the source making frames while a job waits on them, though the viewer paused the video (balanced calls).
+  func holdCapture(_ held: Bool)
 }
 
 /// Runs a viewer's jobs (Ideas/Remote Agents.md), one at a time: exact stills, frame sheets with sound, elements,
@@ -110,6 +112,9 @@ final class JobRunner: @unchecked Sendable {
       return (["ok mark \(name)"], [])
 
     case .input(let action):
+      // A wait for the picture to settle usually follows: have the paused capture running by then.
+      session.holdCapture(true)
+      session.holdCapture(false)
       let (line, _) = try await post(action, session: session, source: source)
       return ([line], [])
 
@@ -117,6 +122,8 @@ final class JobRunner: @unchecked Sendable {
       // Quiet: no change on screen and no input for that long. A source that fingerprints its picture is compared
       // poll to poll (watched for at least 100 ms), since its frames don't stop while the content stands still;
       // for the others every frame is a change.
+      session.holdCapture(true)
+      defer { session.holdCapture(false) }
       let start = Clock.now()
       var fingerprint = source.contentFingerprint()
       var changedAt = start - Swift.min(quiet.microseconds, start) + Swift.min(quiet.microseconds, 100_000)

@@ -231,6 +231,26 @@ public final class RemoteHost: @unchecked Sendable {
     func jobSend(_ message: ControlMessage) { send(message) }
     func noteInput(at time: UInt64) { lock.withLock { lastInputAt = time } }
 
+    /// Jobs waiting on frames while the video is paused.
+    private var captureHolds = 0
+
+    func holdCapture(_ held: Bool) {
+      lock.withLock { captureHolds += held ? 1 : -1 }
+      // Kept a moment after a wait: the next step of the same run (input, then another wait) finds it running.
+      applyPause(after: held ? .zero : .seconds(2))
+    }
+
+    /// The source makes frames only while the viewer shows the video or a job waits on them (read when the task
+    /// runs, so the last of several quick changes wins).
+    private func applyPause(after delay: Duration = .zero) {
+      guard let source = lock.withLock({ source }) else { return }
+      Task { [self] in
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        let paused = lock.withLock { viewport.isEmpty && captureHolds == 0 }
+        await source.setPaused(paused)
+      }
+    }
+
     /// Input for the shared content: the demo pattern takes it itself, everything else goes through the injector.
     func jobInject(_ event: InputEvent) {
       guard let source = lock.withLock({ source }) else { return }
@@ -456,22 +476,42 @@ public final class RemoteHost: @unchecked Sendable {
         self.source = source
         windowID = window
         title = source.name
+        if hello.paused { viewport = .none }
         capture = captureSettings()
         return capture
       }
-      start(source, settings)
+      start(source, settings, paused: hello.paused)
     }
 
-    private func start(_ source: any CaptureSource, _ settings: CaptureSettings) {
+    private func start(_ source: any CaptureSource, _ settings: CaptureSettings, paused: Bool = false) {
       Task { [self] in
         do {
+          if paused { await source.setPaused(true) }
           try await source.start(settings) { [weak self] frame in self?.encode(frame) }
+          if paused { announceWithoutFrames() }
         } catch {
           remoteLog("host", "capture failed: \(error)")
           self.send(.bye(reason: "The host couldn't capture its screen: \(error.localizedDescription)"))
           self.close()
         }
       }
+    }
+
+    /// For a viewer that starts paused: the stream's codec, source size, window and title without a frame (its size
+    /// 0x0, no video yet); the first frame announces the real one.
+    private func announceWithoutFrames() {
+      let geometry = lock.withLock { source }?.geometry
+      let (info, viewer) = lock.withLock { () -> (StreamInfo, String) in
+        let info = StreamInfo(
+          codec: codec, width: 0, height: 0, fps: UInt8(clamping: capture.fps), bitrate: 0,
+          sourceWidth: UInt16(clamping: Int(geometry?.width ?? 0)),
+          sourceHeight: UInt16(clamping: Int(geometry?.height ?? 0)), window: windowID, title: title)
+        streamInfo = info
+        return (info, hello?.deviceName ?? "")
+      }
+      remoteLog("host", "streaming to \(viewer), paused until it shows the video")
+      send(.streamStarted(info))
+      host.onStateChange?(.streaming(viewer: viewer, info))
     }
 
     /// The codec (under `lock`): the viewer's choice when both sides have it, otherwise the first both have.
@@ -529,6 +569,7 @@ public final class RemoteHost: @unchecked Sendable {
         return (self.source, self.capture, wasPaused && !rect.isEmpty)
       }
       remoteLog("host", rect.isEmpty ? "the viewer hid the stream: paused" : "viewport \(rect)")
+      applyPause()
       guard !rect.isEmpty, let source else { return }
       Task { await source.update(capture) }
       if resumed { requestRecovery(.keyframe) }
