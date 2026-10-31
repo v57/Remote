@@ -20,6 +20,8 @@ final class Session: @unchecked Sendable {
   /// `frameCount` when the host last announced the stream (a new size, codec or window).
   private var framesAtAnnouncement = 0
   private var windows: [WindowInfo]?
+  /// The mode the host puts this session's input in, when it lets viewers choose.
+  private var inputMode: InputMode?
   private var shownPairing = false
   /// The session ended while the host was still deciding whether to let this device in.
   private var closedWhilePairing = false
@@ -69,6 +71,13 @@ final class Session: @unchecked Sendable {
       self.condition.withLock {
         self.frame = frame
         self.frameCount += 1
+        self.condition.broadcast()
+      }
+    }
+    viewer.onInputMode = { [weak self] mode in
+      guard let self else { return }
+      self.condition.withLock {
+        self.inputMode = mode
         self.condition.broadcast()
       }
     }
@@ -332,14 +341,28 @@ final class Session: @unchecked Sendable {
       let info = streamInfo!
       emit("ok select \(id) \(info.width)x\(info.height) title=\(quoted(info.title))")
 
+    case .input(let mode):
+      condition.withLock { inputMode = nil }
+      viewer.setInputMode(mode)
+      let answered = (try? wait(min(timeout, 5), "the host's input mode") { inputMode != nil }) != nil
+      try requireStreaming()
+      guard answered, let used = condition.withLock({ inputMode }) else {
+        throw Failure("the host doesn't switch input modes (only a Mac sharing windows does)")
+      }
+      guard used == mode else {
+        throw Failure("the host kept background input: Remote on the host needs Accessibility to move its pointer")
+      }
+      emit("ok input \(mode == .localMouse ? "mouse" : "background")")
+
     case .info:
       let info = streamInfo!
-      let f = condition.withLock { frame }
+      let (f, mode) = condition.withLock { (frame, inputMode) }
+      let modeText = mode.map { " input=\($0 == .localMouse ? "mouse" : "background")" } ?? ""
       let frameText = f.map {
         " frame=\($0.width)x\($0.height) region=\(fmt($0.region.x)),\(fmt($0.region.y)),\(fmt($0.region.width)),\(fmt($0.region.height))"
       } ?? ""
       say(
-        "ok info codec=\(info.codec) size=\(info.width)x\(info.height) fps=\(info.fps) bitrate=\(info.bitrate) source=\(info.sourceWidth)x\(info.sourceHeight) window=\(info.window) title=\(quoted(info.title))\(frameText)"
+        "ok info codec=\(info.codec) size=\(info.width)x\(info.height) fps=\(info.fps) bitrate=\(info.bitrate) source=\(info.sourceWidth)x\(info.sourceHeight) window=\(info.window) title=\(quoted(info.title))\(modeText)\(frameText)"
       )
 
     case .settings(let settings):

@@ -80,6 +80,9 @@ public final class RemoteViewer: @unchecked Sendable {
   public var onLinks: (@Sendable (HostLinks) -> Void)?
   /// The windows the host lets this viewer pick (empty: it shares one thing).
   public var onWindows: (@Sendable ([WindowInfo]) -> Void)?
+  /// The mode the host puts this session's input in, from hosts that let viewers choose (a Mac sharing windows):
+  /// when the stream starts and after `setInputMode`.
+  public var onInputMode: (@Sendable (InputMode) -> Void)?
   /// A job's output files arriving in pieces, and its result (`runJob`).
   public var onJobData: (@Sendable (JobData) -> Void)?
   public var onJobResult: (@Sendable (JobResult) -> Void)?
@@ -91,6 +94,7 @@ public final class RemoteViewer: @unchecked Sendable {
   private var window: UInt32
   private var settings = StreamSettings.automatic
   private var viewport = NormalizedRect.full
+  private var inputMode: InputMode?
 
   /// `window` asks for that window from a host that lets viewers choose (0: what it shares).
   public init(
@@ -163,6 +167,13 @@ public final class RemoteViewer: @unchecked Sendable {
       return viewport != rect
     }
     if changed { sendMessage(.viewport(rect)) }
+  }
+
+  /// Asks the host to put this session's input in the background or on its own pointer (`InputMode`); the mode it
+  /// uses comes to `onInputMode`.
+  public func setInputMode(_ mode: InputMode) {
+    lock.withLock { inputMode = mode }
+    sendMessage(.inputMode(mode))
   }
 
   /// Asks which windows the host lets this viewer pick; the answer comes to `onWindows`.
@@ -286,9 +297,10 @@ public final class RemoteViewer: @unchecked Sendable {
     case .pairing(.approved):
       if let host = lock.withLock({ host }) { trust.trust(host.fingerprint, name: host.name) }
       // A new session on the host (also one that started over after a reconnect) gets this stream's wishes again.
-      let (settings, viewport) = lock.withLock { (settings, viewport) }
+      let (settings, viewport, inputMode) = lock.withLock { (settings, viewport, inputMode) }
       if settings != .automatic { sendMessage(.streamSettings(settings)) }
       if !viewport.isFull { sendMessage(.viewport(viewport)) }
+      if let inputMode { sendMessage(.inputMode(inputMode)) }
       set(.waitingForStream)
     case .pairing(.denied):
       set(.closed(reason: "The host declined this device."))
@@ -312,6 +324,9 @@ public final class RemoteViewer: @unchecked Sendable {
       onJobData?(part)
     case .jobResult(let result):
       onJobResult?(result)
+    case .inputMode(let mode):
+      remoteLog("viewer", "input mode \(mode)")
+      onInputMode?(mode)
     case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .listWindows,
       .selectWindow, .job:
       break

@@ -273,6 +273,15 @@ public struct JobResult: Sendable, Equatable {
   }
 }
 
+/// How a host puts a viewer's input into a shared window. `background` sends it to the window's app alone: the user
+/// keeps the Mac's pointer and the app stays where it is, but nothing reacts to hover (AppKit follows the real
+/// pointer). `localMouse` brings the window forward and moves the host's own pointer and keyboard as someone at the
+/// Mac would, so hover, tooltips and drags work, and the person at the Mac sees it happen.
+public enum InputMode: UInt8, Sendable, CaseIterable {
+  case background = 0
+  case localMouse = 1
+}
+
 public enum ControlMessage: Sendable, Equatable {
   case hello(Hello)
   case pairing(PairingState)
@@ -301,6 +310,9 @@ public enum ControlMessage: Sendable, Equatable {
   /// Show this window in this stream instead.
   case selectWindow(UInt32)
   case input(InputEvent)
+  /// The viewer asks for an input mode for its session (viewer → host); the mode the host uses for it, after a
+  /// request and when the stream starts (host → viewer). A host that can't drive its pointer answers `background`.
+  case inputMode(InputMode)
   case ping(UInt64)
   case pong(UInt64)
   /// A job for the host (viewer → host), its output files in parts, and its result (host → viewer).
@@ -397,7 +409,7 @@ public struct WireReader {
 extension ControlMessage {
   enum Tag: UInt8 {
     case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links, nack, streamSettings, viewport, listWindows, windows,
-      selectWindow, job, jobData, jobResult
+      selectWindow, job, jobData, jobResult, inputMode
   }
 
   public func encoded() -> Data {
@@ -508,6 +520,9 @@ extension ControlMessage {
       w.u32(part.total)
       w.u32(UInt32(part.bytes.count))
       w.bytes(part.bytes)
+    case .inputMode(let mode):
+      w.u8(Tag.inputMode.rawValue)
+      w.u8(mode.rawValue)
     case .jobResult(let result):
       w.u8(Tag.jobResult.rawValue)
       w.u32(result.id)
@@ -603,6 +618,9 @@ extension ControlMessage {
       var parts: [JobResult.Part] = []
       for _ in 0..<Int(try r.u8()) { parts.append(JobResult.Part(name: try r.string(), size: try r.u32())) }
       self = .jobResult(JobResult(id: id, ok: ok, text: text, parts: parts))
+    case .inputMode:
+      guard let mode = InputMode(rawValue: try r.u8()) else { throw WireError.invalidValue }
+      self = .inputMode(mode)
     }
   }
 }

@@ -485,7 +485,8 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
 }
 
 /// Picks the path per capture: a whole display gets the HID stream; a shared window gets background input, or the
-/// HID stream once it's focused when `controlsLikeLocalMouse` is on.
+/// HID stream once it's focused when `controlsLikeLocalMouse` is on (the host's default; a viewer may pick either for
+/// its own session, `inject(_:into:likeLocalMouse:)`).
 ///
 /// Background input reaches the window without disturbing whoever uses the Mac, but an inactive app treats every
 /// click as a first click (web pages ignore it) and only the real pointer drives hover (posted moves don't, even
@@ -501,11 +502,21 @@ public final class MacInputInjector: InputInjector, @unchecked Sendable {
   public init() {}
 
   public func inject(_ event: InputEvent, into geometry: CaptureGeometry) {
+    inject(event, into: geometry, likeLocalMouse: controlsLikeLocalMouse)
+  }
+
+  /// `likeLocalMouse` picks the path for a shared window: the Mac's pointer on the window brought forward, or the
+  /// background.
+  public func inject(_ event: InputEvent, into geometry: CaptureGeometry, likeLocalMouse: Bool) {
     guard let pid = geometry.processID else { return display.inject(event, into: geometry) }
-    guard controlsLikeLocalMouse, let windowID = geometry.windowID else { return window.inject(event, into: geometry) }
+    guard likeLocalMouse, let windowID = geometry.windowID else { return window.inject(event, into: geometry) }
     focus(windowID, of: pid)
     display.inject(event, into: geometry)
   }
+
+  /// Whether the local mouse can be used: posting the Mac's own events takes Accessibility. `prompt` shows the
+  /// system's request on the Mac when it isn't granted.
+  public static func canControlLocalMouse(prompt: Bool) -> Bool { DisplayInjector.isTrusted(prompt: prompt) }
 
   /// Activates the app and raises the window when it isn't already in front (checked at most every half second).
   private func focus(_ windowID: UInt32, of pid: Int32) {

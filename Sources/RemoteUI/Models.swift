@@ -44,6 +44,13 @@ public final class ViewerSession: Identifiable {
   public var settings = StreamSettings.automatic {
     didSet { if settings != oldValue { viewer?.setSettings(settings) } }
   }
+  /// How the host puts this session's input into its window, once a host that lets viewers choose (a Mac sharing
+  /// windows) said: in the background, or with its own pointer on the window brought forward (hover works).
+  public private(set) var inputMode: InputMode?
+
+  /// Asks for the other mode; `inputMode` follows the host's answer.
+  public func setInputMode(_ mode: InputMode) { viewer?.setInputMode(mode) }
+
   /// Whether the stream is on screen: a hidden one (another tab in front) is paused on the host.
   public var isShown = true {
     didSet { if isShown != oldValue { sendViewport() } }
@@ -137,6 +144,7 @@ public final class ViewerSession: Identifiable {
         }
       }
       viewer.onWindows = { [weak self] list in Task { @MainActor in self?.windows = list } }
+      viewer.onInputMode = { [weak self] mode in Task { @MainActor in self?.inputMode = mode } }
       presenter.onVisibleChange = { [weak self] rect in
         Task { @MainActor in
           self?.isZoomed = !rect.isFull

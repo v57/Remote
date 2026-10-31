@@ -131,6 +131,19 @@ struct StreamSettingsSheet: View {
             options: [("Automatic", nil), ("HEVC", VideoCodec.hevc), ("H.264", VideoCodec.h264)])
         }
       }
+      if let mode = session.inputMode {
+        FormCard(
+          footer: mode == .localMouse
+            ? "The window comes forward and the host's pointer moves, so hover and tooltips work. Whoever is at it sees this."
+            : "Input goes to the window's app alone, so whoever is at the host keeps working. Hover doesn't reach it."
+        ) {
+          FormRow("Input", systemImage: "cursorarrow.motionlines", hue: .purple) {
+            KitPicker(
+              selection: Binding(get: { mode }, set: { session.setInputMode($0) }),
+              options: [("Background", InputMode.background), ("Host's pointer", InputMode.localMouse)])
+          }
+        }
+      }
     } footer: {
       Button("Automatic") { session.settings = .automatic }
       Button("Done", action: done).buttonStyle(.kitPrimary).keyboardShortcut(.defaultAction)

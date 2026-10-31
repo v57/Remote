@@ -180,6 +180,8 @@ public final class RemoteHost: @unchecked Sendable {
     /// What the viewer asked for: its settings, the part of the source it shows (empty: hidden, so paused), and the
     /// window (0: what the host shares).
     var viewerSettings = StreamSettings.automatic
+    /// The input mode the viewer picked for this session (nil: the host's default).
+    var inputMode: InputMode?
     var viewport = NormalizedRect.full
     var windowID: UInt32 = 0
     var title = ""
@@ -235,8 +237,42 @@ public final class RemoteHost: @unchecked Sendable {
       if let interactive = source as? any InteractiveSource {
         interactive.receive(event)
       } else if let geometry = source.geometry {
+        #if os(macOS)
+        if let mac = host.injector as? MacInputInjector, let mode = lock.withLock({ inputMode }) {
+          return mac.inject(event, into: geometry, likeLocalMouse: mode == .localMouse)
+        }
+        #endif
         host.injector.inject(event, into: geometry)
       }
+    }
+
+    /// This session's input mode where the host lets viewers choose (a Mac's shared windows): the viewer's pick, else
+    /// the host's default. Nil elsewhere: Linux and Windows hosts drive the real pointer, and a whole display or the
+    /// test pattern has one way in.
+    var currentInputMode: InputMode? {
+      #if os(macOS)
+      if let mac = host.injector as? MacInputInjector {
+        return lock.withLock { inputMode } ?? (mac.controlsLikeLocalMouse ? .localMouse : .background)
+      }
+      #endif
+      return nil
+    }
+
+    /// The viewer's pick: the local mouse only while the Mac lets Remote drive it (Accessibility, which the Mac is
+    /// asked for when it isn't granted). The answer is the mode used.
+    private func chooseInputMode(_ wanted: InputMode) {
+      #if os(macOS)
+      guard let mac = host.injector as? MacInputInjector, let was = currentInputMode else { return }
+      let mode: InputMode =
+        wanted == .localMouse && MacInputInjector.canControlLocalMouse(prompt: true) ? .localMouse : .background
+      lock.withLock { inputMode = mode }
+      // What the session held on the Mac's own pointer and keyboard comes up as it goes back to the background.
+      if was == .localMouse, mode == .background, let geometry = jobSource?.geometry {
+        mac.display.releaseAll(into: geometry)
+      }
+      remoteLog("host", "input mode \(mode) (asked for \(wanted))")
+      send(.inputMode(mode))
+      #endif
     }
 
     private static let linkIDs = NSLock()
@@ -372,6 +408,9 @@ public final class RemoteHost: @unchecked Sendable {
         send(.windows(host.windowSources?.list() ?? []))
       case .selectWindow(let id):
         switchWindow(to: id)
+      case .inputMode(let mode):
+        guard lock.withLock({ approved }) else { return }
+        chooseInputMode(mode)
       case .input(let event):
         guard lock.withLock({ approved }) else { return }
         remoteLog("input", "\(event)")
@@ -395,6 +434,8 @@ public final class RemoteHost: @unchecked Sendable {
       lock.withLock { approved = true }
       send(.pairing(.approved))
       if let links = host.links?(), !links.addresses.isEmpty { send(.links(links)) }
+      // Where the viewer may switch it: the mode its input goes in until it does.
+      if let mode = currentInputMode { send(.inputMode(mode)) }
       startStreaming(hello)
     }
 
@@ -724,7 +765,7 @@ public final class RemoteHost: @unchecked Sendable {
       scaler.invalidate()
       #endif
       #if os(macOS)
-      if let geometry = source?.geometry, geometry.processID == nil {
+      if let geometry = source?.geometry, geometry.processID == nil || currentInputMode == .localMouse {
         (host.injector as? DisplayInjector)?.releaseAll(into: geometry)
         (host.injector as? MacInputInjector)?.display.releaseAll(into: geometry)
       }

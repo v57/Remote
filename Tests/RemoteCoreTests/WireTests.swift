@@ -16,6 +16,8 @@ import Testing
       .listWindows,
       .windows([WindowInfo(id: 9, app: "Safari", title: "YouTube", width: 1484, height: 1039)]),
       .selectWindow(9),
+      .inputMode(.localMouse),
+      .inputMode(.background),
       .pairing(.pending(code: "042917")),
       .pairing(.approved),
       .pairing(.denied),

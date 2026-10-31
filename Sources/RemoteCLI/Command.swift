@@ -42,6 +42,7 @@ enum Command: Sendable {
   case settings(StreamSettings)
   case zoom(Coordinate, Coordinate, Coordinate, Coordinate)
   case zoomFull
+  case input(InputMode)
   /// Run on the host (RemoteInspect's `Job`): stills, captures, elements, waits, input at anchored or element
   /// points, and the host tools. The line travels as written.
   case job(String, Job, to: String?)
@@ -204,6 +205,13 @@ enum Command: Sendable {
           maxDimension: UInt16(try auto(args[0], "dimension", max: 65535)),
           maxBitrate: UInt32(try auto(args[1], "bitrate", max: 4_294_967_295)),
           fps: UInt8(try auto(args[2], "fps", max: 255)), codec: codec))
+    case "input":
+      try count(1...1, "input background | mouse")
+      switch args[0].lowercased() {
+      case "background": self = .input(.background)
+      case "mouse": self = .input(.localMouse)
+      default: throw Failure("unknown input mode \(args[0]) (background, mouse)")
+      }
     case "zoom":
       if args.count == 1, args[0].lowercased() == "full" {
         self = .zoomFull

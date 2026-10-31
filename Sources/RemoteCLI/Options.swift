@@ -40,6 +40,9 @@ let usage = """
     info                               the stream: codec, size, fps, bitrate, source size, window, title
     settings <dimension> <bitrate> <fps> <codec>   0/auto for automatic; codec h264, hevc, av1 or auto
     zoom x y w h | zoom full           stream only this part of the source, at full detail
+    input background | mouse           how a Mac host puts this session's input into a shared window: background
+                                       (the app alone; no hover) or mouse (the window comes forward and the Mac's
+                                       own pointer moves: hover and tooltips work, and whoever is at the Mac sees it)
 
   jobs, run on the host on its own clock (results are files, printed as `file <path>`; end a job with `> f.png` to
   name the first one). Points: 0...1 (a fraction), 120 or 120pt, 25%, 240px (the source's pixels), right-20
