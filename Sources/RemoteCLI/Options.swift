@@ -49,7 +49,8 @@ let usage = """
   bottom-20 center+40 (from an edge), "Label" or @3 (an element's centre). Areas: full, auto, x y w h, br 200x80 [inset 8], "Label"
   [pad 8]. Times: +250ms, mark:name+100ms. Durations: 500ms, 2s.
     shot [region <area>] [at <time>] [scale f] [max px] [grid] [elements]
-                                       an exact still at full resolution, cropped; grid labels points
+                                       an exact still, cropped; at scale 0.25 of the content's pixels unless
+                                       scale or max says otherwise (scale 1: full detail); grid labels points
     capture [fps n] [for <dur> | until idle] [max <dur>] [region <area>|auto] [follow] [scale f] [changes]
             [audio] [wav] [frames] [then <input>]
                                        frames from the moment the input lands, on one contact sheet (more sheets

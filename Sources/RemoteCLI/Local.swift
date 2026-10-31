@@ -67,7 +67,10 @@ enum LocalCommand: Sendable {
     }
     /// The rest of the line as `shot` options, checked now.
     func shot(from i: Int) throws(Failure) -> String {
-      let line = (["shot"] + tokens[i...].map(\.written) + ["elements"]).joined(separator: " ")
+      // Baselines, measuring and variants compare pixels: full resolution unless asked otherwise.
+      let given = tokens[i...].map(\.written)
+      let full = given.contains("scale") || given.contains("max") ? [] : ["scale", "1"]
+      let line = (["shot"] + given + full + ["elements"]).joined(separator: " ")
       do throws(InspectError) { _ = try Job.parse(line) } catch { throw Failure(error.message) }
       return line
     }

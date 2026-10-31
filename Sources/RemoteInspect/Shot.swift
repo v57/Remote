@@ -27,7 +27,8 @@ public enum ShotReport {
 
   public static func make(_ input: Input) -> (lines: [String], parts: [(String, Data)]) {
     let crop = input.frame.cropped(input.area)
-    let (picture, factor) = Sheet.fit(crop, preferred: input.options.scale ?? 1, maxSide: input.options.maxSide)
+    let preferred = input.options.scale ?? (input.options.maxSide == nil ? Job.Shot.defaultScale : 1)
+    let (picture, factor) = Sheet.fit(crop, preferred: preferred, maxSide: input.options.maxSide)
     var out = picture
     if input.options.grid { drawGrid(on: &out, area: input.area, pixelScale: input.scale, factor: factor) }
     let points = PointRect(

@@ -65,7 +65,10 @@ final class JobProbe: @unchecked Sendable {
     #expect(elements.0.ok)
     #expect(elements.0.text.contains("@5 button \"Animate\" 796,532 140x44 pt"))
 
-    let shot = try #require(await jobs.run(viewer, "shot region br 300x80"))
+    // A quarter of the content's pixels by default; scale 1 for full detail.
+    let small = try #require(await jobs.run(viewer, "shot region br 300x80"))
+    #expect(small.0.text.hasPrefix("ok shot 150x40 px region 660,520 300x80 pt"))
+    let shot = try #require(await jobs.run(viewer, "shot region br 300x80 scale 1"))
     #expect(shot.0.text.hasPrefix("ok shot 600x160 px region 660,520 300x80 pt"))
     #expect(shot.1["shot.png"].map { $0.count > 100 } == true)
 

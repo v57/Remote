@@ -143,6 +143,9 @@ public enum InputAction: Sendable, Equatable {
 /// this, remote-cli checks it with this before connecting.
 public enum Job: Sendable, Equatable {
   public struct Shot: Sendable, Equatable {
+    /// How a shot is scaled without `scale` or `max`: a quarter of the content's pixels (half its points on a 2×
+    /// screen), enough to see the layout for about a sixteenth of the tokens; ask for more where detail matters.
+    public static let defaultScale = 0.25
     public var area: AreaSpec = .full
     public var at: TimeSpec?
     public var scale: Double?
