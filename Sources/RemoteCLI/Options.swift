@@ -24,8 +24,8 @@ let usage = """
     --sheet             also join the run's shots into one picture, sheet.png (more pages when needed), each
                         labelled with the input before it: one image to read instead of one per step
 
-  The video pauses after the first frame (the host keeps capturing for jobs) and resumes for the first command
-  that needs it: waitframe, screenshot, zoom, settings, select.
+  The video starts paused (the host captures nothing for it; jobs take their own pictures) and resumes for the
+  first command that needs it: waitframe, screenshot, pixel coordinates (640px), zoom, settings, select.
 
   commands (x y: 0...1 of the stream's whole source, or pixels of the latest frame written like 640px):
     wait <seconds>                     sleep
