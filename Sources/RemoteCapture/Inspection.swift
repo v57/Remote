@@ -15,6 +15,8 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
   private let pixelWidth: Int
   private let pixelHeight: Int
   private let ignoresShadows: Bool
+  /// The part of the filter's content to read (a window's frame on its display), in points; nil: all of it.
+  private let sourceRect: CGRect?
   /// For the sound when the filter itself carries none (a single window): the app's audio from the display.
   private let audioApp: (pid: Int32, name: String)?
   private let queue = DispatchQueue(label: "dev.v57.remote.inspection", qos: .userInteractive)
@@ -23,8 +25,12 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
   private var onFrame: (@Sendable (PixelFrame) -> Void)?
   private var onAudio: (@Sendable (AudioChunk) -> Void)?
 
-  init(filter: SCContentFilter, pixelWidth: Int, pixelHeight: Int, ignoresShadows: Bool, audioApp: (Int32, String)?) {
+  init(
+    filter: SCContentFilter, pixelWidth: Int, pixelHeight: Int, ignoresShadows: Bool, sourceRect: CGRect? = nil,
+    audioApp: (Int32, String)?
+  ) {
     self.filter = filter
+    self.sourceRect = sourceRect
     self.pixelWidth = pixelWidth
     self.pixelHeight = pixelHeight
     self.ignoresShadows = ignoresShadows
@@ -42,6 +48,7 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
     let config = SCStreamConfiguration()
     config.width = max(pixelWidth, 2)
     config.height = max(pixelHeight, 2)
+    if let sourceRect { config.sourceRect = sourceRect }
     config.pixelFormat = kCVPixelFormatType_32BGRA
     config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(fps, 1)))
     config.queueDepth = 8
@@ -180,14 +187,16 @@ extension WindowCaptureSource {
     let size = inspectionPixels
     return SCInspection(
       filter: filter, pixelWidth: size.width, pixelHeight: size.height, ignoresShadows: placement == .inPlace,
-      audioApp: (window.processID, window.appName))
+      sourceRect: inspectionRect, audioApp: (window.processID, window.appName))
   }
 
   public func elements() -> [UIElement]? {
     guard let geometry else { return nil }
+    let origin = CGPoint(x: geometry.x, y: geometry.y)
     return AccessibilityElements.list(
-      pid: window.processID, windowID: placement == .inPlace ? window.id : nil,
-      origin: CGPoint(x: geometry.x, y: geometry.y))
+      pid: window.processID, windowID: placement == .virtualDisplay ? nil : window.id, origin: origin,
+      overlays: placement == .inPlaceWithMenus
+        ? CGRect(origin: origin, size: CGSize(width: geometry.width, height: geometry.height)) : nil)
   }
 }
 #endif

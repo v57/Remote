@@ -6,7 +6,8 @@ import RemoteUI
 /// the agent tools) (`windows`: viewers pick windows, each its own
 /// stream) (the test pattern needs no permission; `stress` is the
 /// pattern at 2560×1600 with moving noise, which keeps the stream at its bitrate cap); with `window`,
-/// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|hidden` where it goes,
+/// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|menus|hidden` where it goes
+/// (`menus`: in place with the app's menus, popovers and sheets over it; with `windows` too),
 /// `-RemoteAutoApprove YES` approves every viewer, `-RemoteConnect host:port` opens a session,
 /// `-RemoteLocalOnly YES` shares to this Mac only, without Bonjour (no local network or firewall prompts),
 /// `-RemotePort <port>` listens there instead of 47990 (a second host beside another),
@@ -48,7 +49,9 @@ enum DebugLaunch {
         host.reloadWindows()
         let app = defaults.string(forKey: "RemoteWindow") ?? ""
         host.windowID = host.windows.first { $0.appName == app }?.id
-        host.usesVirtualDisplay = defaults.string(forKey: "RemotePlacement") != "inplace"
+        let placement = defaults.string(forKey: "RemotePlacement")
+        host.usesVirtualDisplay = placement != "inplace" && placement != "menus"
+        host.capturesMenus = placement == "menus"
       }
       host.start()
     }

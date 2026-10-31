@@ -53,6 +53,7 @@ public final class HostController {
   public var advertises = true
   // Settings the Mac's host has; they change nothing here (no virtual display or background input).
   public var usesVirtualDisplay = false
+  public var capturesMenus = false
   public var stressPattern = false
   public var loopbackOnly = false
   public var scalesResolution = false

@@ -8,12 +8,23 @@ import RemoteMacPrivate
 /// button, and what anchors (`click "Save"`) resolve against.
 public enum AccessibilityElements {
   /// Elements of `pid`'s window `windowID` (its focused window when nil), frames relative to `origin` (the shared
-  /// content's top-left corner, global points), in reading order, at most `limit`.
-  public static func list(pid: Int32, windowID: UInt32?, origin: CGPoint, limit: Int = 600) -> [UIElement] {
+  /// content's top-left corner, global points), in reading order, at most `limit`. With `overlays` (the shared
+  /// window's frame), the app's other windows over that frame come first (its menus, popovers and sheets, which are
+  /// on top), so a label finds the menu's row before anything under it.
+  public static func list(
+    pid: Int32, windowID: UInt32?, origin: CGPoint, overlays: CGRect? = nil, limit: Int = 600
+  ) -> [UIElement] {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1)
     guard let window = window(of: app, id: windowID) else { return [] }
     var out: [UIElement] = []
+    if let overlays {
+      let main = RMPWindowIDOfElement(window)
+      for other in elements(app, kAXWindowsAttribute) where RMPWindowIDOfElement(other) != main {
+        guard let frame = rect(other), frame.intersects(overlays) else { continue }
+        walk(other, depth: 0, origin: origin, into: &out, limit: limit)
+      }
+    }
     walk(window, depth: 0, origin: origin, into: &out, limit: limit)
     return out
   }

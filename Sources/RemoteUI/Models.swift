@@ -246,6 +246,8 @@ public final class HostController {
   public var windowID: UInt32?
   /// Move the shared window onto a display only Remote sees, so it keeps working while out of the user's way.
   public var usesVirtualDisplay = true
+  /// A window shared in place also shows its app's menus, popovers and sheets over it (it has to be on screen).
+  public var capturesMenus = false
   public private(set) var windows: [HostWindow] = []
   public private(set) var port: UInt16?
   /// The UDP port to listen on (Debug: another one lets a second host run beside the usual one).
@@ -300,7 +302,8 @@ public final class HostController {
         error = "Choose a window to share."
         return
       }
-      let placement: WindowCaptureSource.Placement = usesVirtualDisplay ? .virtualDisplay : .inPlace
+      let inPlace: WindowCaptureSource.Placement = capturesMenus ? .inPlaceWithMenus : .inPlace
+      let placement: WindowCaptureSource.Placement = usesVirtualDisplay ? .virtualDisplay : inPlace
       let source = source
       let stress = stressPattern
       let injector: any InputInjector =
@@ -333,7 +336,7 @@ public final class HostController {
             // A new stream shows the chosen window (Debug: `-RemoteWindow`), or the frontmost, until the viewer picks
             // another.
             if let chosen = window ?? HostWindows.list().first(where: \.isOnScreen) {
-              WindowCaptureSource(window: chosen, placement: .inPlace)
+              WindowCaptureSource(window: chosen, placement: inPlace)
             } else {
               SyntheticSource()
             }
@@ -350,7 +353,7 @@ public final class HostController {
             }
           },
           make: { id in
-            HostWindows.list().first { $0.id == id }.map { WindowCaptureSource(window: $0, placement: .inPlace) }
+            HostWindows.list().first { $0.id == id }.map { WindowCaptureSource(window: $0, placement: inPlace) }
           })
       }
       host.onPairingRequest = { [weak self] request in

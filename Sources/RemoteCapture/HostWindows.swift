@@ -41,6 +41,13 @@ public enum HostWindows {
     }
   }
 
+  /// A window's frame now (global points, top-left origin), or nil when it's gone.
+  public static func frame(of id: UInt32) -> CGRect? {
+    let info = CGWindowListCreateDescriptionFromArray([NSNumber(value: id)] as CFArray) as? [[String: Any]] ?? []
+    guard let boundsDict = info.first?[kCGWindowBounds as String] as? NSDictionary else { return nil }
+    return CGRect(dictionaryRepresentation: boundsDict)
+  }
+
   /// The frontmost on-screen window of `processID` under `point`, for routing a click to the right window (a
   /// menu or popover belongs to the app but isn't the shared window).
   public static func window(of processID: Int32, at point: CGPoint) -> UInt32? {

@@ -10,6 +10,10 @@ import ScreenCaptureKit
 ///
 /// - `inPlace`: ScreenCaptureKit's single-window capture. The whole window even when it's covered or off-screen, but
 ///   not its menus or popovers, and nothing while it's minimized.
+/// - `inPlaceWithMenus`: the window where it is, as its app's windows on its display cropped to the window's frame,
+///   so the app's menus, popovers and sheets over it come along (the kit's menus are panels of their own) while other
+///   apps' windows don't. The window has to be on screen; the crop follows it as it moves or resizes (on the display
+///   it started on), and the app's other windows show where they overlap it.
 /// - `virtualDisplay`: the window is un-minimized and moved onto a display only Remote sees, sized for the viewer, and
 ///   the app's windows on that display are captured: menus, popovers and dialogs come along, while the menu bar,
 ///   wallpaper and other apps don't, and the user's own screens stay untouched. The window goes back where it was
@@ -17,6 +21,7 @@ import ScreenCaptureKit
 public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   public enum Placement: Sendable {
     case inPlace
+    case inPlaceWithMenus
     case virtualDisplay
   }
 
@@ -40,12 +45,17 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private var settings = CaptureSettings()
   private var region = NormalizedRect.full
   private var ignoresShadows = false
+  /// `inPlaceWithMenus`: the window's frame on its display, in the display's points, and the task that follows it.
+  private var windowRect: CGRect?
+  private var follower: Task<Void, Never>?
   /// The content filter in use and the content's own size in pixels, for `inspection()`.
   private(set) var inspectionFilter: SCContentFilter?
+  /// `inPlaceWithMenus`: the part of the display `inspectionFilter` shows that is the window.
+  private(set) var inspectionRect: CGRect?
   var inspectionPixels: (width: Int, height: Int) {
     lock.withLock {
       // A window in place may have been resized since it started: its current frame.
-      let size = placement == .inPlace ? (currentGeometry.map { CGSize(width: $0.width, height: $0.height) } ?? contentSize) : contentSize
+      let size = placement != .virtualDisplay ? (currentGeometry.map { CGSize(width: $0.width, height: $0.height) } ?? contentSize) : contentSize
       return (Int(size.width * pointScale), Int(size.height * pointScale))
     }
   }
@@ -53,7 +63,7 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   /// Resizes the window through Accessibility, keeping its top-left corner (a window on the private display keeps
   /// the display's size).
   public func resize(width: Double, height: Double) async -> Bool {
-    guard placement == .inPlace, let mover = WindowMover(processID: window.processID, windowID: window.id) else {
+    guard placement != .virtualDisplay, let mover = WindowMover(processID: window.processID, windowID: window.id) else {
       return false
     }
     let frame = mover.frame
@@ -84,6 +94,28 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       pointScale = Double(filter.pointPixelScale)
       contentSize = scWindow.frame.size
       setGeometry(scWindow.frame, displayID: CGMainDisplayID())
+    case .inPlaceWithMenus:
+      let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      guard let scWindow = content.windows.first(where: { $0.windowID == window.id }),
+        let app = content.applications.first(where: { $0.processID == window.processID })
+      else {
+        throw WindowCaptureError.windowGone
+      }
+      let frame = scWindow.frame
+      func overlap(_ display: SCDisplay) -> Double {
+        let part = display.frame.intersection(frame)
+        return part.isNull ? 0 : part.width * part.height
+      }
+      let scDisplay = content.displays.max { overlap($0) < overlap($1) }
+      guard let scDisplay, !scDisplay.frame.intersection(frame).isEmpty else { throw WindowCaptureError.windowGone }
+      filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
+      pointScale = Double(filter.pointPixelScale)
+      lock.withLock {
+        windowRect = frame.offsetBy(dx: -scDisplay.frame.minX, dy: -scDisplay.frame.minY)
+        contentSize = frame.size
+      }
+      setGeometry(frame, displayID: scDisplay.displayID)
+      follow(displayOrigin: scDisplay.frame.origin)
     case .virtualDisplay:
       guard let mover = WindowMover(processID: window.processID, windowID: window.id) else {
         throw WindowCaptureError.noAccessibility
@@ -123,6 +155,7 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     let config = configuration(settings)
     lock.withLock { region = settings.region.isEmpty ? .full : settings.region }
     inspectionFilter = filter
+    inspectionRect = lock.withLock { windowRect }
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
@@ -148,10 +181,11 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   private func configuration(_ settings: CaptureSettings) -> SCStreamConfiguration {
     let config = SCStreamConfiguration()
     let region = settings.region.isEmpty ? NormalizedRect.full : settings.region
-    if !region.isFull {
+    let (contentSize, base) = lock.withLock { (contentSize, windowRect) }
+    if !region.isFull || base != nil {
       config.sourceRect = CGRect(
-        x: region.x * contentSize.width, y: region.y * contentSize.height, width: region.width * contentSize.width,
-        height: region.height * contentSize.height)
+        x: (base?.minX ?? 0) + region.x * contentSize.width, y: (base?.minY ?? 0) + region.y * contentSize.height,
+        width: region.width * contentSize.width, height: region.height * contentSize.height)
     }
     setSize(
       config, width: region.width * contentSize.width * pointScale, height: region.height * contentSize.height * pointScale,
@@ -168,7 +202,32 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     return config
   }
 
+  /// `inPlaceWithMenus`: moves the crop with the window (checked four times a second).
+  private func follow(displayOrigin: CGPoint) {
+    follower?.cancel()
+    let id = window.id
+    follower = Task { [weak self] in
+      var last: CGRect?
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(250))
+        guard let self, let frame = HostWindows.frame(of: id), frame != last else { continue }
+        let changed = last != nil
+        last = frame
+        guard changed else { continue }
+        self.lock.withLock {
+          self.windowRect = frame.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y)
+          self.contentSize = frame.size
+        }
+        self.inspectionRect = self.lock.withLock { self.windowRect }
+        self.setGeometry(frame, displayID: self.geometry?.displayID ?? CGMainDisplayID())
+        await self.update(self.lock.withLock { self.settings })
+      }
+    }
+  }
+
   public func stop() async {
+    follower?.cancel()
+    follower = nil
     try? await stream?.stopCapture()
     stream = nil
     if let mover, let originalFrame {

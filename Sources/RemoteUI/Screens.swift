@@ -355,6 +355,18 @@ public struct HostPanel: View {
                 .disabled(controller.isSharing)
             }
           }
+          if controller.source == .anyWindow || (controller.source == .window && !controller.usesVirtualDisplay) {
+            FormRow(
+              "Show its menus",
+              help: "Adds the app's menus, popovers and sheets over the window to the picture; the window has to be on screen",
+              systemImage: "filemenu.and.selection", hue: .gray
+            ) {
+              Toggle("Show its menus", isOn: $controller.capturesMenus)
+                .labelsHidden()
+                .toggleStyle(.kitSwitch)
+                .disabled(controller.isSharing)
+            }
+          }
           #endif
         }
       }
