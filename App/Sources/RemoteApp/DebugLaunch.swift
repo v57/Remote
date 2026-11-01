@@ -1,12 +1,16 @@
 import Foundation
 import RemoteUI
+#if os(macOS)
+import CoreGraphics
+#endif
 
 /// Debug builds take launch arguments for runs without clicking:
 /// `-RemoteShare display|test|stress|demo|window|windows` starts sharing (`demo`: a small app drawn in pixels for
 /// the agent tools) (`windows`: viewers pick windows, each its own
 /// stream) (the test pattern needs no permission; `stress` is the
 /// pattern at 2560×1600 with moving noise, which keeps the stream at its bitrate cap); with `window`,
-/// `-RemoteWindow <app name>` picks that app's front window and `-RemotePlacement inplace|menus|hidden` where it goes
+/// `-RemoteWindow <app name>` picks that app's front window (`-RemoteWindowPID <pid>`: that process's, for one copy
+/// of an app beside another of the same name) and `-RemotePlacement inplace|menus|hidden` where it goes
 /// (`menus`: in place with the app's menus, popovers and sheets over it; with `windows` too),
 /// `-RemoteAutoApprove YES` approves every viewer, `-RemoteConnect host:port` opens a session,
 /// `-RemoteLocalOnly YES` shares to this Mac only, without Bonjour (no local network or firewall prompts),
@@ -48,7 +52,15 @@ enum DebugLaunch {
       if host.source == .window || host.source == .anyWindow {
         host.reloadWindows()
         let app = defaults.string(forKey: "RemoteWindow") ?? ""
-        host.windowID = host.windows.first { $0.appName == app }?.id
+        let pid = defaults.integer(forKey: "RemoteWindowPID")
+        if pid > 0 {
+          #if os(macOS)
+          let ids = Set(host.windows.map(\.id))
+          host.windowID = frontWindows(of: Int32(pid)).first { ids.contains($0) }
+          #endif
+        } else {
+          host.windowID = host.windows.first { $0.appName == app }?.id
+        }
         let placement = defaults.string(forKey: "RemotePlacement")
         host.usesVirtualDisplay = placement != "inplace" && placement != "menus"
         host.capturesMenus = placement == "menus"
@@ -61,4 +73,17 @@ enum DebugLaunch {
     }
     #endif
   }
+
+  #if os(macOS)
+  /// The process's windows on screen, front to back.
+  private static func frontWindows(of pid: Int32) -> [UInt32] {
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    return info.compactMap { entry in
+      guard (entry[kCGWindowLayer as String] as? Int) == 0, (entry[kCGWindowOwnerPID as String] as? Int32) == pid
+      else { return nil }
+      return entry[kCGWindowNumber as String] as? UInt32
+    }
+  }
+  #endif
 }
