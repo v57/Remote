@@ -12,6 +12,16 @@ public enum KeyName {
     for (i, c) in "abcdefghijklmnopqrstuvwxyz".enumerated() { keys[String(c)] = UInt16(0x04 + i) }
     for (i, c) in "1234567890".enumerated() { keys[String(c)] = UInt16(0x1E + i) }
     for i in 1...12 { keys["f\(i)"] = UInt16(0x3A + i - 1) }
+    // Punctuation, by character or name (`key , cmd` or `key comma cmd` opens a Mac app's Settings).
+    let punctuation: [(String, String, UInt16)] = [
+      ("-", "minus", 0x2D), ("=", "equal", 0x2E), ("[", "leftbracket", 0x2F), ("]", "rightbracket", 0x30),
+      ("\\", "backslash", 0x31), (";", "semicolon", 0x33), ("'", "quote", 0x34), ("`", "grave", 0x35),
+      (",", "comma", 0x36), (".", "period", 0x37), ("/", "slash", 0x38),
+    ]
+    for (character, name, usage) in punctuation {
+      keys[character] = usage
+      keys[name] = usage
+    }
     return keys
   }()
 

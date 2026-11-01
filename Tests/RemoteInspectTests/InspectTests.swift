@@ -201,3 +201,10 @@ func area(_ text: String, _ space: Space) throws -> PointRect? {
     #expect(wav.count == 44 + 28_800 * 2)
   }
 }
+
+@Test func punctuationKeysByCharacterOrName() throws {
+  #expect(try KeyName.chord([",", "cmd"]).usage == 0x36)
+  #expect(try KeyName.chord(["comma", "cmd"]).modifiers.map(\.name) == ["cmd"])
+  #expect(try KeyName.usage("/") == 0x38)
+  #expect(try KeyName.usage("backslash") == 0x31)
+}
