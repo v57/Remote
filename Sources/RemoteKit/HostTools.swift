@@ -5,6 +5,10 @@ import RemoteInspect
 /// The jobs that reach past the shared content into the host: starting and quitting the app under test, its output,
 /// the clipboard. Only when the host was started with them allowed (`RemoteHost.Configuration.hostTools`).
 enum HostTools {
+  #if os(iOS)
+  /// iOS can't start other programs (no `Process`), and its app only views.
+  static func run(_ job: Job) async throws -> String { throw JobRunner.Failed("no host tools on iOS") }
+  #else
   /// Output of apps started with `launch`, by the name they were launched under.
   nonisolated(unsafe) static var logs: [String: (url: URL, read: Int)] = [:]
   static let lock = NSLock()
@@ -157,4 +161,5 @@ enum HostTools {
     let value = String(decoding: data, as: UTF8.self)
     return "ok clipboard \(value.count) characters\n" + value.split(separator: "\n", omittingEmptySubsequences: false).map { "| " + $0 }.joined(separator: "\n")
   }
+  #endif
 }
