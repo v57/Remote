@@ -6,5 +6,8 @@
 	<array>
 		<string>_v57remote._udp</string>
 	</array>
+	<!-- Animations and scrolling at up to 120 fps on an iPhone with ProMotion; without it they stop at 60. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 </dict>
 </plist>
