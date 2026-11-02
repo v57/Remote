@@ -42,3 +42,4 @@ KANBAN*.md
 /.swiftpm/
 /App/.swiftpm/
 /App/Package.resolved
+/Package.resolved
