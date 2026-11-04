@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import RemoteCapture
@@ -198,6 +199,237 @@ final class FakeHost: @unchecked Sendable {
     viewer.start()
     #expect(await waitUntil { requests.first != nil })
     #expect(probe.frames.isEmpty)
+    viewer.close()
+  }
+}
+
+/// Someone connecting as a viewer, over a raw link: records what the host says.
+final class FakeViewer: @unchecked Sendable {
+  let connection: any Connection
+  private let lock = NSLock()
+  private var received: [Data] = []
+
+  init(_ connection: any Connection) {
+    self.connection = connection
+    connection.start { [self] event in
+      if case .message(let data) = event { lock.withLock { received.append(data) } }
+    }
+  }
+
+  var messages: [ControlMessage] { lock.withLock { received.compactMap { try? ControlMessage(decoding: $0) } } }
+  func say(_ message: ControlMessage) { connection.sendMessage(message.encoded()) }
+  func hello(commitment: Data) -> ControlMessage {
+    .hello(Hello(role: .viewer, deviceName: "Fake", codecs: [.h264], streamID: 1, needsCode: true, commitment: commitment))
+  }
+}
+
+/// A vault's device keys for a test: real P-256 signatures, and a list of the user's devices.
+final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
+  let key = P256.Signing.PrivateKey()
+  var devices: [Data] = []
+
+  init() { devices = [key.publicKey.rawRepresentation] }
+
+  func sign(_ message: Data) -> DeviceProof? {
+    guard let signature = try? key.signature(for: message) else { return nil }
+    return DeviceProof(publicKey: key.publicKey.rawRepresentation, signature: signature.rawRepresentation)
+  }
+
+  func verify(_ proof: DeviceProof, of message: Data) -> Bool {
+    guard devices.contains(proof.publicKey), let key = try? P256.Signing.PublicKey(rawRepresentation: proof.publicKey),
+      let signature = try? P256.Signing.ECDSASignature(rawRepresentation: proof.signature)
+    else { return false }
+    return key.isValidSignature(signature, for: message)
+  }
+}
+
+/// The code can't be matched by generating certificates (Ideas/Security/design.md, R2): each side is fixed before it
+/// sees the other's nonce.
+@Suite(.serialized) struct CommitmentTests {
+  func makeHost(deviceKeys: (any DeviceKeys)? = nil) -> (RemoteHost, PairingRequests) {
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test Mac", fps: 60), trust: MemoryTrustStore(), injector: RecordingInjector(),
+      makeSource: { SyntheticSource(width: 640, height: 360) })
+    host.deviceKeys = deviceKeys
+    let requests = PairingRequests()
+    host.onPairingRequest = { requests.add($0) }
+    return (host, requests)
+  }
+
+  /// The old code hung on the two certificates alone, so an attacker tried certificates until they matched, ahead of
+  /// time. Now the same two certificates give another code every time.
+  @Test func theCodeChangesWithEachPairing() {
+    let codes = (0..<20).map { _ in
+      PairingCode.make(viewerNonce: PairingCode.nonce(), hostNonce: PairingCode.nonce(), viewer: "v", host: "h")
+    }
+    #expect(Set(codes).count > 15)
+    #expect(codes.allSatisfy { $0.count == 6 && $0.allSatisfy(\.isNumber) })
+    let (a, b) = (PairingCode.nonce(), PairingCode.nonce())
+    let same = PairingCode.make(viewerNonce: a, hostNonce: b, viewer: "v", host: "h")
+    #expect(PairingCode.make(viewerNonce: a, hostNonce: b, viewer: "v", host: "h") == same)
+    #expect(a != b)
+  }
+
+  /// A host goes first with nothing: it says nothing about its nonce until the viewer showed one that matches the
+  /// viewer's commitment, and the user sees no request before that.
+  @Test func theHostRevealsOnlyAfterTheViewerDid() async throws {
+    let (host, requests) = makeHost()
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let fake = FakeViewer(viewerSide)
+    host.accept(hostSide)
+    let nonce = PairingCode.nonce()
+    fake.say(fake.hello(commitment: PairingCode.commitment(side: .viewer, fingerprint: "loopback-viewer", nonce: nonce)))
+    let commit = await waitUntil { fake.messages.contains { if case .pairing(.commit) = $0 { true } else { false } } }
+    #expect(commit)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(!fake.messages.contains { if case .pairing(.reveal) = $0 { true } else { false } })
+    #expect(requests.first == nil)
+    fake.say(.pairing(.reveal(nonce)))
+    #expect(await waitUntil { fake.messages.contains { if case .pairing(.reveal) = $0 { true } else { false } } })
+    #expect(await waitUntil { requests.first != nil })
+  }
+
+  /// The host's nonce is out: a viewer that now wants another of its own (to aim at a code) gets closed, with no code
+  /// on the host's screen.
+  @Test func aViewerCantChangeItsNonce() async throws {
+    let (host, requests) = makeHost()
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let fake = FakeViewer(viewerSide)
+    host.accept(hostSide)
+    fake.say(
+      fake.hello(
+        commitment: PairingCode.commitment(side: .viewer, fingerprint: "loopback-viewer", nonce: PairingCode.nonce())))
+    #expect(await waitUntil { fake.messages.contains { if case .pairing(.commit) = $0 { true } else { false } } })
+    fake.say(.pairing(.reveal(PairingCode.nonce())))
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!fake.messages.contains { if case .pairing(.reveal) = $0 { true } else { false } })
+    #expect(requests.first == nil)
+  }
+
+  /// Likewise for a host: its nonce has to be the one it committed to before it saw the viewer's.
+  @Test func aHostCantChangeItsNonce() async throws {
+    let (fakeSide, viewerSide) = LoopbackTransport.pair()
+    let fake = FakeHost(fakeSide)
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    viewer.start()
+    #expect(await waitUntil { fake.hello != nil })
+    fake.say(
+      .pairing(.commit(PairingCode.commitment(side: .host, fingerprint: "loopback-host", nonce: PairingCode.nonce()))))
+    #expect(await waitUntil { fake.messages.contains { if case .pairing(.reveal) = $0 { true } else { false } } })
+    fake.say(.pairing(.reveal(PairingCode.nonce())))
+    #expect(await waitUntil { probe.closed })
+    #expect(probe.lock.withLock { probe.pairingCodes.isEmpty })
+  }
+
+  /// A device in the middle that only passes things along: the commitments cover each side's own certificate, which
+  /// isn't what the other side sees, so it gets no further than the first reveal.
+  @Test func aRelayedPairingStops() async throws {
+    let (host, requests) = makeHost()
+    let (hostSide, relayToHost) = LoopbackTransport.pair(viewerFingerprint: "attacker-as-viewer")
+    let (relayToViewer, viewerSide) = LoopbackTransport.pair(hostFingerprint: "attacker-as-host")
+    relayToHost.start { event in
+      if case .message(let data) = event { relayToViewer.sendMessage(data) }
+    }
+    relayToViewer.start { event in
+      if case .message(let data) = event { relayToHost.sendMessage(data) }
+    }
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    host.accept(hostSide)
+    viewer.start()
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(requests.first == nil)
+    #expect(probe.lock.withLock { probe.pairingCodes.isEmpty })
+    viewer.close()
+  }
+
+  /// A device in the middle that plays each side properly, with a certificate of its own on each: it finishes with
+  /// the host first, so it knows the host's code, and still can't aim the viewer's at it: the viewer's nonce comes after
+  /// its own commitment. The screens show different codes (one chance in a million that they don't).
+  @Test func aDeviceInTheMiddleShowsDifferentCodes() async throws {
+    let (host, requests) = makeHost()
+    let (hostSide, asViewer) = LoopbackTransport.pair(viewerFingerprint: "attacker-as-viewer")
+    let toHost = FakeViewer(asViewer)
+    host.accept(hostSide)
+    let mine = PairingCode.nonce()
+    toHost.say(toHost.hello(commitment: PairingCode.commitment(side: .viewer, fingerprint: "attacker-as-viewer", nonce: mine)))
+    #expect(await waitUntil { toHost.messages.contains { if case .pairing(.commit) = $0 { true } else { false } } })
+    toHost.say(.pairing(.reveal(mine)))
+    #expect(await waitUntil { requests.first != nil })
+    let hostCode = try #require(requests.first?.code)
+
+    let (asHost, viewerSide) = LoopbackTransport.pair(hostFingerprint: "attacker-as-host")
+    let toViewer = FakeHost(asHost)
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    viewer.start()
+    #expect(await waitUntil { toViewer.hello != nil })
+    let forViewer = PairingCode.nonce()
+    toViewer.say(.pairing(.commit(PairingCode.commitment(side: .host, fingerprint: "attacker-as-host", nonce: forViewer))))
+    #expect(await waitUntil { toViewer.messages.contains { if case .pairing(.reveal) = $0 { true } else { false } } })
+    toViewer.say(.pairing(.reveal(forViewer)))
+    #expect(await waitUntil { probe.lock.withLock { !probe.pairingCodes.isEmpty } })
+    #expect(probe.lock.withLock { probe.pairingCodes.first } != hostCode)
+    viewer.close()
+  }
+
+  /// Two of the user's devices: each signs the session's certificates with its device key, and no code is shown.
+  @Test func devicesSharingAVaultNeedNoCode() async {
+    let keys = TestDeviceKeys()
+    let other = TestDeviceKeys()
+    keys.devices.append(other.key.publicKey.rawRepresentation)
+    other.devices.append(keys.key.publicKey.rawRepresentation)
+    let (host, requests) = makeHost(deviceKeys: keys)
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let pins = MemoryTrustStore()
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: pins, hostKey: "mac.local")
+    viewer.deviceKeys = other
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    host.accept(hostSide)
+    viewer.start()
+    #expect(await waitUntil { probe.frames.count >= 1 })
+    #expect(requests.first == nil)
+    #expect(probe.lock.withLock { probe.pairingCodes.isEmpty })
+    #expect(pins.check(host: "loopback-host", at: "mac.local") == .verified)
+    viewer.close()
+  }
+
+  /// A key this vault doesn't list, however well it signs, gets the ordinary pairing.
+  @Test func aDeviceKeyFromElsewhereGetsACode() async {
+    let (host, requests) = makeHost(deviceKeys: TestDeviceKeys())
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let viewer = RemoteViewer(deviceName: "Stranger", connection: viewerSide, trust: MemoryTrustStore())
+    viewer.deviceKeys = TestDeviceKeys()
+    host.accept(hostSide)
+    viewer.start()
+    #expect(await waitUntil { requests.first != nil })
+    viewer.close()
+  }
+
+  /// A host's approval that the viewer can't verify (the viewer's vault doesn't list the host's key yet) falls back
+  /// to a code instead of being believed.
+  @Test func aHostProofThisVaultDoesntKnowFallsBackToACode() async {
+    let hostKeys = TestDeviceKeys()
+    let viewerKeys = TestDeviceKeys()
+    hostKeys.devices.append(viewerKeys.key.publicKey.rawRepresentation)
+    let (host, requests) = makeHost(deviceKeys: hostKeys)
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    viewer.deviceKeys = viewerKeys
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    host.accept(hostSide)
+    viewer.start()
+    #expect(await waitUntil { requests.first != nil })
+    #expect(await waitUntil { probe.lock.withLock { !probe.pairingCodes.isEmpty } })
+    #expect(probe.frames.isEmpty)
+    viewer.confirmHost()
+    #expect(await waitUntil { probe.frames.count >= 1 })
     viewer.close()
   }
 }

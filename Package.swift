@@ -136,8 +136,13 @@ products += [.library(name: "RemoteUI", targets: ["RemoteUI"])]
 dependencies += [v57("Component"), v57("SwiftUI"), v57("Platform")]
 #else
 targets += [
+  // The user's devices and approvals in Vault (Apple platforms: the device key is the Secure Enclave's).
   .target(
-    name: "RemoteUI", dependencies: ["RemoteKit", .product(name: "ComponentKit", package: "Component")],
+    name: "RemoteVault", dependencies: ["RemoteKit", .product(name: "VaultKit", package: "Vault")],
+    swiftSettings: library),
+  .target(
+    name: "RemoteUI",
+    dependencies: ["RemoteKit", "RemoteVault", .product(name: "ComponentKit", package: "Component")],
     swiftSettings: ui),
   // A throwaway window that logs the events it gets, for the background-input and window-capture tests.
   .executableTarget(name: "RemoteTestTarget", swiftSettings: library),
@@ -159,7 +164,7 @@ targets += [
 products += [
   .library(name: "RemoteUI", targets: ["RemoteUI"]), .executable(name: "remote-cli", targets: ["RemoteCLI"]),
 ]
-dependencies += [v57("Component"), v57("Platform")]
+dependencies += [v57("Component"), v57("Platform"), v57("Vault")]
 #endif
 
 #if !os(Windows)

@@ -6,6 +6,9 @@ import RemoteInput
 import RemoteKit
 import RemoteTransport
 
+#if !os(Linux) && !os(Windows)
+import RemoteVault
+#endif
 #if os(macOS)
 import AppKit
 #elseif canImport(UIKit)
@@ -28,6 +31,13 @@ enum Device {
 
   #if canImport(Security)
   static func identity() throws -> DeviceIdentity { try DeviceIdentity.loadOrCreate(name: name) }
+
+  /// The user's devices in the vault: another of them comes in with no code. Published the first time it's asked for.
+  static let keys: VaultDeviceKeys? = {
+    let keys = VaultDeviceKeys()
+    keys?.publish()
+    return keys
+  }()
   #endif
 }
 
@@ -177,6 +187,7 @@ public final class ViewerSession: Identifiable {
       // If the link fails (the cable unplugged), reach the host again the way this session first did.
       let endpoint = host.endpoint
       viewer.reconnect = { QUICTransport.connect(to: endpoint, identity: identity) }
+      viewer.deviceKeys = Device.keys
       viewer.onLinks = { [weak self, weak viewer] links in
         guard !stays, !QUICTransport.usesWiredLink(connection) else { return }
         let finder = WiredLinkFinder(links: links, identity: identity) { [weak viewer] links in
@@ -367,6 +378,7 @@ public final class HostController {
             }
           }
         })
+      host.deviceKeys = Device.keys
       if source == .anyWindow {
         // In place: a private display holds one window at a time (FB17797423), and each stream is one window.
         host.windowSources = .init(

@@ -114,15 +114,43 @@ public final class DefaultsTrustStore: TrustStore, @unchecked Sendable {
   }
 }
 
+/// The six digits both screens show on first contact (`PairingState`).
 public enum PairingCode {
-  /// Six digits both screens show on first contact, derived from both certificates, so a device in the middle
-  /// would show a different code.
-  public static func make(_ a: String, _ b: String) -> String {
-    let joined = [a, b].sorted().joined(separator: ":")
-    let digest = SHA256Digest.hash(Data(joined.utf8))
-    let value = digest.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-    return String(format: "%06u", value % 1_000_000)
+  /// A nonce for one pairing.
+  public static func nonce() -> Data { Data((0..<32).map { _ in UInt8.random(in: 0...255) }) }
+
+  /// The hash a side sends before anyone reveals: it fixes its certificate and nonce, without showing the nonce.
+  public static func commitment(side: Role, fingerprint: String, nonce: Data) -> Data {
+    var w = WireWriter()
+    w.string("v57.remote.pairing-commitment.1")
+    w.u8(side.rawValue)
+    w.string(fingerprint)
+    w.blob(nonce)
+    return Data(SHA256Digest.hash(w.data))
   }
+
+  /// The code, over both nonces and both certificates. Neither side knows the other's nonce when it commits, so
+  /// generating certificates can't aim at a code: the attacker's are fixed before the last nonce is known.
+  public static func make(viewerNonce: Data, hostNonce: Data, viewer: String, host: String) -> String {
+    var w = WireWriter()
+    w.string("v57.remote.pairing-code.1")
+    w.blob(viewerNonce)
+    w.blob(hostNonce)
+    w.string(viewer)
+    w.string(host)
+    let value = SHA256Digest.hash(w.data).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) } % 1_000_000
+    let digits = String(value)
+    return String(repeating: "0", count: 6 - digits.count) + digits
+  }
+}
+
+/// The keys of the user's own devices, when they share a vault (Vault's device keys on Apple platforms): a device
+/// proves itself by signing the session's certificates, so no code is needed between them.
+public protocol DeviceKeys: AnyObject, Sendable {
+  /// Signs with this device's key; nil when it has none.
+  func sign(_ message: Data) -> DeviceProof?
+  /// Whether the proof's key is one of the user's devices and it signed this message.
+  func verify(_ proof: DeviceProof, of message: Data) -> Bool
 }
 
 /// The agent token as it travels: a proof over both certificates, in each direction, so it's only good on this pair

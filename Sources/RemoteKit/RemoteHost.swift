@@ -77,6 +77,8 @@ public final class RemoteHost: @unchecked Sendable {
     }
   }
   public var windowSources: WindowSources?
+  /// The user's other devices, when this host shares a vault with them: they come in without a code.
+  public var deviceKeys: (any DeviceKeys)?
   /// The most streams one viewer may open.
   public var maxStreams = 8
 
@@ -180,6 +182,9 @@ public final class RemoteHost: @unchecked Sendable {
     /// The viewer doesn't know this host yet (`Hello.needsCode`) and hasn't said it believes it: no stream until then.
     var awaitingViewer = false
     var streamStarted = false
+    /// The code exchange (`PairingState`): this side's nonce, once it committed to it; the code once both are out.
+    var nonce: Data?
+    var codeShown = false
     /// Which of the viewer's streams this is, and whether the host has placed it yet.
     var streamID: UInt64 = 0
     var placed = false
@@ -387,6 +392,10 @@ public final class RemoteHost: @unchecked Sendable {
       case .pairing(.viewerConfirmed):
         lock.withLock { awaitingViewer = false }
         beginIfReady()
+      case .pairing(.codeNeeded):
+        askForCode()
+      case .pairing(.reveal(let viewerNonce)):
+        showCode(viewerNonce: viewerNonce)
       case .hello(let viewerHello):
         // A viewer that moved links says hello again in case this host had given up on it; this session hadn't.
         if isApproved { return }
@@ -424,18 +433,18 @@ public final class RemoteHost: @unchecked Sendable {
           remoteLog("host", "\(viewerHello.deviceName) knows the agent token: approved")
           approve(
             remember: false, tokenProof: AgentToken.hostProof(token: token, viewer: peer.fingerprint, host: own))
+        } else if let keys = host.deviceKeys, let proof = viewerHello.deviceProof,
+          keys.verify(proof, of: DeviceProof.message(side: .viewer, signer: peer.fingerprint, peer: own))
+        {
+          remoteLog("host", "\(viewerHello.deviceName) is one of this user's devices: approved")
+          if let mine = keys.sign(DeviceProof.message(side: .host, signer: own, peer: peer.fingerprint)) {
+            send(.pairing(.hostProof(mine)))
+          }
+          approve(remember: false)
         } else if host.trust.isTrusted(peer.fingerprint), !viewerHello.needsCode {
           approve(remember: false)
         } else {
-          let code = PairingCode.make(own, peer.fingerprint)
-          send(.pairing(.pending(code: code)))
-          host.onStateChange?(.pairing(viewer: viewerHello.deviceName, code: code))
-          let request = PairingRequest(deviceName: viewerHello.deviceName, fingerprint: peer.fingerprint, code: code) {
-            [weak self] allowed in
-            guard let self else { return }
-            if allowed { self.approve(remember: true) } else { self.send(.pairing(.denied)); self.close() }
-          }
-          host.onPairingRequest?(request)
+          askForCode()
         }
       case .requestKeyframe:
         remoteLog("host", "the viewer asks for a recovery point")
@@ -470,6 +479,45 @@ public final class RemoteHost: @unchecked Sendable {
       case .pairing, .streamStarted, .pong, .links, .windows, .jobData, .jobResult:
         break
       }
+    }
+
+    /// Commits to a nonce: the viewer already did in its hello, and reveals first.
+    private func askForCode() {
+      let nonce = lock.withLock { () -> Data? in
+        guard self.nonce == nil else { return nil }
+        self.nonce = PairingCode.nonce()
+        return self.nonce
+      }
+      guard let nonce else { return }
+      let commitment = PairingCode.commitment(side: .host, fingerprint: connection.localFingerprint, nonce: nonce)
+      send(.pairing(.commit(commitment)))
+    }
+
+    /// The viewer's nonce: it has to match the commitment in its hello. Only then does this side's go out, and the
+    /// user sees the code.
+    private func showCode(viewerNonce: Data) {
+      let state = lock.withLock { () -> (peer: PeerIdentity, hello: Hello, nonce: Data)? in
+        guard let peer, let hello, let nonce, !codeShown else { return nil }
+        codeShown = true
+        return (peer, hello, nonce)
+      }
+      guard let state else { return }
+      let (peer, hello, nonce) = state
+      guard PairingCode.commitment(side: .viewer, fingerprint: peer.fingerprint, nonce: viewerNonce) == hello.commitment
+      else {
+        remoteLog("host", "\(hello.deviceName)'s nonce doesn't match its commitment")
+        return close()
+      }
+      send(.pairing(.reveal(nonce)))
+      let code = PairingCode.make(
+        viewerNonce: viewerNonce, hostNonce: nonce, viewer: peer.fingerprint, host: connection.localFingerprint)
+      host.onStateChange?(.pairing(viewer: hello.deviceName, code: code))
+      let request = PairingRequest(deviceName: hello.deviceName, fingerprint: peer.fingerprint, code: code) {
+        [weak self] allowed in
+        guard let self else { return }
+        if allowed { self.approve(remember: true) } else { self.send(.pairing(.denied)); self.close() }
+      }
+      host.onPairingRequest?(request)
     }
 
     func approve(remember: Bool, tokenProof: Data = Data()) {

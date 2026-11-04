@@ -18,7 +18,8 @@ public struct Hello: Sendable, Equatable {
   /// 2: video datagrams with FEC (kind 0x02), LTR acknowledgements, loss reports, link addresses and NACKs.
   /// 3: stream ids (several streams per viewer), viewer stream settings, viewports, window lists and choices.
   /// 4: jobs (the agent tools: exact stills, frame sheets, elements, Ideas/Remote Agents.md) and agent tokens.
-  /// 5: pairing v2 (Ideas/Security/design.md): viewers verify the host, and the agent token never leaves as itself.
+  /// 5: pairing v2 (Ideas/Security/design.md): viewers verify the host, a code from committed nonces or device keys
+  /// from a shared vault, and the agent token never leaves as itself.
   public static let protocolVersion: UInt16 = 5
 
   public var version: UInt16
@@ -41,6 +42,12 @@ public struct Hello: Sendable, Equatable {
   /// The viewer doesn't know this host yet: it won't believe an approval until the user compared the code here too,
   /// so the host shows the code and waits for `PairingState.viewerConfirmed` before it streams.
   public var needsCode: Bool
+  /// The hash that commits this viewer to its fingerprint and a random nonce (`PairingCode.commitment`), which it
+  /// reveals only after the host committed too.
+  public var commitment: Data
+  /// This device's key from a vault it may share with the host, signing both certificates (`DeviceProof.message`):
+  /// a host that knows the key lets it in without a code. Nil: no device key here.
+  public var deviceProof: DeviceProof?
   /// The viewer starts with the video paused (an agent's jobs take their own pictures): the host announces the
   /// stream without capturing it until the viewer shows a viewport. A host that doesn't know it streams as usual.
   public var paused: Bool
@@ -48,7 +55,7 @@ public struct Hello: Sendable, Equatable {
   public init(
     version: UInt16 = Hello.protocolVersion, role: Role, deviceName: String, codecs: [VideoCodec],
     maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0, tokenProof: Data = Data(),
-    needsCode: Bool = false, paused: Bool = false
+    needsCode: Bool = false, commitment: Data = Data(), deviceProof: DeviceProof? = nil, paused: Bool = false
   ) {
     self.version = version
     self.role = role
@@ -60,6 +67,8 @@ public struct Hello: Sendable, Equatable {
     self.window = window
     self.tokenProof = tokenProof
     self.needsCode = needsCode
+    self.commitment = commitment
+    self.deviceProof = deviceProof
     self.paused = paused
   }
 }
@@ -100,9 +109,41 @@ public struct WindowInfo: Sendable, Equatable, Identifiable {
   }
 }
 
+/// A device's key (raw P-256) and its signature over the session's two certificates.
+public struct DeviceProof: Sendable, Equatable {
+  public var publicKey: Data
+  public var signature: Data
+
+  public init(publicKey: Data, signature: Data) {
+    self.publicKey = publicKey
+    self.signature = signature
+  }
+
+  /// What a device signs: which side it is, its own certificate and the peer's. Only this device's key can say so,
+  /// and only the holder of that certificate can use it: a device in the middle shows other certificates.
+  public static func message(side: Role, signer: String, peer: String) -> Data {
+    var w = WireWriter()
+    w.string("v57.remote.device-proof.1")
+    w.u8(side.rawValue)
+    w.string(signer)
+    w.string(peer)
+    return w.data
+  }
+}
+
+/// The pairing's steps. A code comes from a commitment each way (`Hello.commitment`, then `commit`), and only then
+/// each side's nonce (`reveal`: the viewer's first, the host's after it), so neither can choose its nonce or its
+/// certificate after seeing the other's: nothing tried ahead of time helps, and a device in the middle has one chance
+/// in a million per try. Each side works the code out for itself.
 public enum PairingState: Sendable, Equatable {
-  /// The host hasn't decided yet; both sides show `code` so the user can compare them.
-  case pending(code: String)
+  /// Host → viewer: the host's commitment, sent when it needs a code. The viewer answers with its nonce.
+  case commit(Data)
+  /// The sender's nonce: viewer → host after `commit`, host → viewer once the viewer's matched its commitment.
+  case reveal(Data)
+  /// Viewer → host: a code after all (an approval arrived that this device can't verify any other way).
+  case codeNeeded
+  /// Host → viewer: the host's device key, for a viewer whose device key it recognized.
+  case hostProof(DeviceProof)
   /// The host lets this viewer in. `tokenProof`: the host proves it knows the agent token too
   /// (`AgentToken.hostProof`), which is as good as the code for a viewer that sent one; empty otherwise.
   case approved(tokenProof: Data)
@@ -360,6 +401,11 @@ public struct WireWriter {
     u16(UInt16(min(d.count, Int(UInt16.max))))
     data.append(d.prefix(Int(UInt16.max)))
   }
+  /// A device key and signature; none has an empty key.
+  public mutating func proof(_ proof: DeviceProof?) {
+    blob(proof?.publicKey ?? Data())
+    blob(proof?.signature ?? Data())
+  }
   /// A string with a 32-bit length prefix, for text that can run long (a job's output).
   public mutating func longString(_ s: String) {
     let utf8 = Data(s.utf8)
@@ -416,6 +462,10 @@ public struct WireReader {
   public mutating func bool() throws -> Bool { try u8() != 0 }
   public mutating func bytes(_ n: Int) throws -> Data { try take(n) }
   public mutating func blob() throws -> Data { Data(try take(Int(try u16()))) }
+  public mutating func proof() throws -> DeviceProof? {
+    let (key, signature) = (try blob(), try blob())
+    return key.isEmpty ? nil : DeviceProof(publicKey: key, signature: signature)
+  }
   public mutating func rest() -> Data { (try? take(remaining)) ?? Data() }
   public mutating func longString() throws -> String {
     let n = Int(try u32())
@@ -449,14 +499,19 @@ extension ControlMessage {
       w.u32(h.window)
       w.blob(h.tokenProof)
       w.bool(h.needsCode)
+      w.blob(h.commitment)
+      w.proof(h.deviceProof)
       w.bool(h.paused)
     case .pairing(let p):
       w.u8(Tag.pairing.rawValue)
       switch p {
-      case .pending(let code): w.u8(0); w.string(code)
+      case .commit(let hash): w.u8(0); w.blob(hash)
       case .approved(let tokenProof): w.u8(1); w.blob(tokenProof)
       case .denied: w.u8(2)
       case .viewerConfirmed: w.u8(3)
+      case .reveal(let nonce): w.u8(4); w.blob(nonce)
+      case .codeNeeded: w.u8(5)
+      case .hostProof(let proof): w.u8(6); w.proof(proof)
       }
     case .streamStarted(let s):
       w.u8(Tag.streamStarted.rawValue)
@@ -577,13 +632,18 @@ extension ControlMessage {
         Hello(
           version: version, role: role, deviceName: name, codecs: codecs, maxDimension: try r.u16(), maxFPS: try r.u8(),
           streamID: try r.u64(), window: try r.u32(), tokenProof: try r.blob(), needsCode: try r.bool(),
-          paused: try r.bool()))
+          commitment: try r.blob(), deviceProof: try r.proof(), paused: try r.bool()))
     case .pairing:
       switch try r.u8() {
-      case 0: self = .pairing(.pending(code: try r.string()))
+      case 0: self = .pairing(.commit(try r.blob()))
       case 1: self = .pairing(.approved(tokenProof: try r.blob()))
       case 2: self = .pairing(.denied)
       case 3: self = .pairing(.viewerConfirmed)
+      case 4: self = .pairing(.reveal(try r.blob()))
+      case 5: self = .pairing(.codeNeeded)
+      case 6:
+        guard let proof = try r.proof() else { throw WireError.invalidValue }
+        self = .pairing(.hostProof(proof))
       default: throw WireError.invalidValue
       }
     case .streamStarted:

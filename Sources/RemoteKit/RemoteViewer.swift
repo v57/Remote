@@ -67,6 +67,12 @@ public final class RemoteViewer: @unchecked Sendable {
   private var pairingCode: String?
   /// Why the session stopped: the certificate at this endpoint isn't the pinned one (`forgetHost` starts over).
   public private(set) var hostKeyChanged = false
+  /// The nonce behind this hello's commitment, and the host's commitment once it arrives.
+  private var nonce = Data()
+  private var hostCommitment: Data?
+  /// The user's other devices, when they share a vault with this one: a host among them needs no code. Set before
+  /// `start`.
+  public var deviceKeys: (any DeviceKeys)?
   /// Takes a new host's code as confirmed, with nobody comparing it: only for test hosts and scripted runs, where a
   /// person chose this. Set before `start`.
   public var acceptsNewHost = false
@@ -379,23 +385,35 @@ public final class RemoteViewer: @unchecked Sendable {
     default: guard lock.withLock({ hostVerified && hostApproved }) else { return }
     }
     switch message {
-    case .pairing(.pending):
-      // This side works the code out for itself: a code the host only says proves nothing.
-      guard let host = lock.withLock({ host }) else { return }
-      let code = PairingCode.make(currentLink.localFingerprint, host.fingerprint)
-      let isVerified = lock.withLock { () -> Bool in
-        pairingCode = code
-        return hostVerified
+    case .pairing(.commit(let commitment)):
+      // The host is committed now, so this side's nonce can go; once only.
+      let nonce = lock.withLock { () -> Data? in
+        guard hostCommitment == nil else { return nil }
+        hostCommitment = commitment
+        return self.nonce
       }
-      set(.pairing(code: code, hostVerified: isVerified))
-      if !isVerified, acceptsNewHost { confirmHost() }
+      if let nonce { sendMessage(.pairing(.reveal(nonce))) }
+    case .pairing(.reveal(let hostNonce)):
+      codeFromHost(nonce: hostNonce)
+    case .pairing(.hostProof(let proof)):
+      guard let host = lock.withLock({ host }), let deviceKeys, !lock.withLock({ hostVerified }) else { return }
+      let message = DeviceProof.message(side: .host, signer: host.fingerprint, peer: currentLink.localFingerprint)
+      guard deviceKeys.verify(proof, of: message) else { return }
+      remoteLog("viewer", "the host is one of this user's devices")
+      trust.pin(host: host.fingerprint, name: host.name, at: hostKey)
+      verified()
     case .pairing(.approved(let proof)):
       lock.withLock { hostApproved = true }
       if lock.withLock({ hostVerified }) {
         startSession()
       } else if provesToken(proof) {
         verified()
+      } else if lock.withLock({ hostCommitment == nil }) {
+        // Nothing here says who this is: only a code can, so the host has to show one.
+        sendMessage(.pairing(.codeNeeded))
       }
+    case .pairing(.codeNeeded):
+      break
     case .pairing(.denied):
       set(.closed(reason: "The host declined this device."))
     case .pairing(.viewerConfirmed):
@@ -430,20 +448,46 @@ public final class RemoteViewer: @unchecked Sendable {
   }
 
   private func sendHello() {
-    let link = currentLink
+    let own = currentLink.localFingerprint
+    let nonce = PairingCode.nonce()
     let (hostFingerprint, needsCode) = lock.withLock { () -> (String, Bool) in
       helloNeededCode = !hostVerified
+      self.nonce = nonce
+      hostCommitment = nil
       return (host?.fingerprint ?? "", !hostVerified)
     }
     let proof =
-      token.isEmpty
-      ? Data() : AgentToken.viewerProof(token: token, viewer: link.localFingerprint, host: hostFingerprint)
+      token.isEmpty ? Data() : AgentToken.viewerProof(token: token, viewer: own, host: hostFingerprint)
     sendMessage(
       .hello(
         Hello(
           role: .viewer, deviceName: deviceName, codecs: codecs, maxDimension: UInt16(maxDimension),
           maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window }, tokenProof: proof,
-          needsCode: needsCode, paused: lock.withLock { viewport.isEmpty })))
+          needsCode: needsCode,
+          commitment: PairingCode.commitment(side: .viewer, fingerprint: own, nonce: nonce),
+          deviceProof: deviceKeys?.sign(DeviceProof.message(side: .viewer, signer: own, peer: hostFingerprint)),
+          paused: lock.withLock { viewport.isEmpty })))
+  }
+
+  /// The host's nonce: it has to match what the host committed to before it saw this side's. A code the host only
+  /// said would prove nothing, so this side works it out for itself.
+  private func codeFromHost(nonce hostNonce: Data) {
+    guard let host = lock.withLock({ host }), let commitment = lock.withLock({ hostCommitment }) else { return }
+    guard PairingCode.commitment(side: .host, fingerprint: host.fingerprint, nonce: hostNonce) == commitment else {
+      remoteLog("viewer", "the host's nonce doesn't match its commitment")
+      set(.closed(reason: "The connection to this host isn't safe, so it was closed: the pairing didn't check out."))
+      return close()
+    }
+    let code = PairingCode.make(
+      viewerNonce: lock.withLock { nonce }, hostNonce: hostNonce, viewer: currentLink.localFingerprint,
+      host: host.fingerprint)
+    let isVerified = lock.withLock { () -> Bool in
+      pairingCode = code
+      return hostVerified
+    }
+    // Taken as compared: nobody is asked, so this never shows as a code still to compare.
+    if !isVerified, acceptsNewHost { return confirmHost() }
+    set(.pairing(code: code, hostVerified: isVerified))
   }
 
   /// The host showed it knows the agent token this viewer holds.

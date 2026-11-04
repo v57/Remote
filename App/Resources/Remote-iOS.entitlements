@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The v57 vault (../Vault): pins in the shared store, signed with this device's key from the shared keychain
+	     group, and the user's other devices' keys. No iCloud: Remote doesn't sync; the other apps do. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.dev.v57</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)dev.v57.shared</string>
+	</array>
+</dict>
+</plist>

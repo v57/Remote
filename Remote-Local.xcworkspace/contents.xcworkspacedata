@@ -10,4 +10,7 @@
    <FileRef
       location = "group:../Platform">
    </FileRef>
+   <FileRef
+      location = "group:../Vault">
+   </FileRef>
 </Workspace>
