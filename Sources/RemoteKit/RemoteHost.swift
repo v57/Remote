@@ -371,6 +371,12 @@ public final class RemoteHost: @unchecked Sendable {
     }
 
     func handle(_ message: ControlMessage) {
+      // Until the viewer is approved it hears only the pairing answer and has no say over the stream: anyone on the
+      // network can open a connection, and the window list names what's open here. It repeats its wishes on approval.
+      switch message {
+      case .hello, .ping, .bye: break
+      default: guard isApproved else { return }
+      }
       switch message {
       case .hello(let viewerHello):
         // A viewer that moved links says hello again in case this host had given up on it; this session hadn't.
@@ -429,15 +435,12 @@ public final class RemoteHost: @unchecked Sendable {
       case .selectWindow(let id):
         switchWindow(to: id)
       case .inputMode(let mode):
-        guard lock.withLock({ approved }) else { return }
         chooseInputMode(mode)
       case .input(let event):
-        guard lock.withLock({ approved }) else { return }
         remoteLog("input", "\(event)")
         noteInput(at: Clock.now())
         jobInject(event)
       case .job(let request):
-        guard lock.withLock({ approved }) else { return }
         jobs.run(request)
       case .ping(let t):
         send(.pong(t))

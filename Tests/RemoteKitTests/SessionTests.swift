@@ -426,6 +426,24 @@ final class PairingRequests: @unchecked Sendable {
     viewer.close()
   }
 
+  /// A viewer nobody approved yet: it may ask, but it hears no window titles and changes nothing.
+  @Test func anUnapprovedViewerGetsNoWindowsAndNoSayOverTheStream() async {
+    let sources = Sources()
+    let host = makeHost(sources: sources)
+    let asked = Counter()
+    host.onPairingRequest = { _ in asked.increment() }
+    let (viewer, _) = connect(host, fingerprint: "stranger")
+    let listed = Counter()
+    viewer.onWindows = { _ in listed.increment() }
+    #expect(await waitUntil { asked.value == 1 })
+    viewer.requestWindows()
+    viewer.selectWindow(2)
+    try? await Task.sleep(for: .milliseconds(300))
+    #expect(listed.value == 0)
+    #expect(sources.all(2).isEmpty)
+    viewer.close()
+  }
+
   @Test func viewerListsAndSwitchesWindows() async {
     let sources = Sources()
     let host = makeHost(sources: sources)
