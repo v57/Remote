@@ -444,6 +444,23 @@ final class PairingRequests: @unchecked Sendable {
     viewer.close()
   }
 
+  /// Removing a viewer ends what it has open, and only that: another viewer stays.
+  @Test func removingAViewerEndsItsSession() async {
+    let host = makeHost(sources: Sources())
+    let asked = Counter()
+    host.onPairingRequest = { _ in asked.increment() }
+    let (removed, probe) = connect(host)
+    let (other, _) = connect(host, fingerprint: "stranger")
+    #expect(await waitUntil(30) { probe.streaming })  // a first stream can take seconds on a busy machine
+    #expect(await waitUntil { asked.value == 1 })
+    #expect(await waitUntil { host.streamCount == 2 })
+    host.disconnect(viewer: "loopback-viewer")
+    // At once, not after the few seconds a failed link gets to come back.
+    #expect(await waitUntil(1) { host.streamCount == 1 })
+    removed.close()
+    other.close()
+  }
+
   @Test func viewerListsAndSwitchesWindows() async {
     let sources = Sources()
     let host = makeHost(sources: sources)

@@ -124,6 +124,12 @@ public final class RemoteHost: @unchecked Sendable {
     for session in lock.withLock({ sessions + connecting }) { session.close() }
   }
 
+  /// Ends every stream of one viewer, at once: revoking its trust alone would leave it watching and controlling until
+  /// it leaves. Take it out of the trust store first, or it comes straight back.
+  public func disconnect(viewer fingerprint: String) {
+    for session in lock.withLock({ sessions.filter { $0.peerFingerprint == fingerprint } }) { session.remove() }
+  }
+
   /// Streams open now.
   public var streamCount: Int { lock.withLock { sessions.count } }
 
@@ -793,6 +799,15 @@ public final class RemoteHost: @unchecked Sendable {
     func close() {
       remoteLog("host", "closing the session")
       connection.close()
+    }
+
+    /// The user removed this viewer: it stops counting as approved first, so nothing it sends counts any more and it
+    /// can't come back to this session over another link, which a closed link alone waits a few seconds for.
+    func remove() {
+      send(.bye(reason: "\(host.configuration.deviceName) removed this device."))
+      lock.withLock { approved = false }
+      close()
+      teardown()
     }
 
     func teardown() {

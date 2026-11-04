@@ -151,6 +151,7 @@ public final class HostController {
 
   public func revoke(_ fingerprint: String) {
     trust.revoke(fingerprint)
+    host?.disconnect(viewer: fingerprint)
     reloadTrusted()
   }
 
