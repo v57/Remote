@@ -7,14 +7,17 @@ import RemoteTransport
 
 /// Shares this Linux desktop (X11) with Remote viewers on the Mac, iPhone, iPad and Windows.
 ///
-///     RemoteHostLinux [--port 47990] [--window <title or app> | --windows | --desktop] [--approve-all] [--no-advertise]
+///     RemoteHostLinux [--port 47990] [--window <title or app> | --windows | --desktop] [--no-advertise]
 ///                       [--fps 30] [--bitrate 8000000] [--max-dimension 1920] [--list]
-///                       [--token <secret>] [--host-tools]
 ///
 /// `--windows` (the default) lets viewers pick windows, each its own stream; `--window` shares one; `--desktop` the
-/// whole screen. A viewer that isn't paired yet shows a code: type y and Enter here to let it in, or pass
-/// `--approve-all` (a test VM). `--token` (or REMOTE_TOKEN) lets agents in that send it; `--host-tools` lets their
-/// jobs launch and quit apps and read their output. Needs the desktop's X display: DISPLAY (and XAUTHORITY) as the
+/// whole screen. A viewer that isn't paired yet shows a code: type y and Enter here to let it in, v to let it only watch.
+///
+/// Debug builds only, for a test VM (a release host has no way in but the code): `--approve-all`, `--token <secret>` or
+/// REMOTE_TOKEN (lets agents in that know it), `--host-tools` (lets their jobs launch and quit apps and read their
+/// output).
+///
+/// Needs the desktop's X display: DISPLAY (and XAUTHORITY) as the
 /// session sets them.
 
 let arguments = CommandLine.arguments.dropFirst()
@@ -26,7 +29,14 @@ let port = value("--port").flatMap { UInt16($0) } ?? 47990
 let fps = value("--fps").flatMap { Int($0) } ?? 30
 let bitrate = value("--bitrate").flatMap { Int($0) } ?? 8_000_000
 let maxDimension = value("--max-dimension").flatMap { Int($0) } ?? 1920
+#if DEBUG
 let approvesEveryone = arguments.contains("--approve-all")
+#else
+let approvesEveryone = false
+for flag in ["--approve-all", "--token", "--host-tools"] where arguments.contains(flag) {
+  print("Remote: \(flag) works only in a Debug build: ignored")
+}
+#endif
 
 rl_line_buffer_stdout()
 
@@ -66,9 +76,11 @@ if let title = value("--window") {
 var configuration = RemoteHost.Configuration(
   deviceName: deviceName, codecs: [.h264], bitrate: bitrate, fps: fps,
   maxDimension: maxDimension, scalesResolution: false)
+#if DEBUG
 // Agents connect with the token instead of pairing; host tools let their jobs launch and quit apps (a test VM).
 configuration.agentToken = value("--token") ?? ProcessInfo.processInfo.environment["REMOTE_TOKEN"]
 configuration.hostTools = arguments.contains("--host-tools")
+#endif
 /// The viewers let in before, beside the identity in ~/.local/share/v57/Remote.
 let trust = LinuxIdentity.trustStore(scope: "viewers", file: "trusted-viewers.json", name: deviceName)
 let host = RemoteHost(

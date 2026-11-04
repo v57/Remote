@@ -312,3 +312,17 @@ import Testing
     #expect(SHA256Digest.hex(long) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")
   }
 }
+
+@Test func secretsCompareWhole() {
+  let secret = Data((0..<32).map { UInt8($0) })
+  #expect(SHA256Digest.constantTimeEqual(secret, secret))
+  #expect(SHA256Digest.constantTimeEqual(Data(), Data()))
+  var flipped = secret
+  flipped[31] ^= 1
+  #expect(!SHA256Digest.constantTimeEqual(secret, flipped))
+  flipped = secret
+  flipped[0] ^= 0x80
+  #expect(!SHA256Digest.constantTimeEqual(secret, flipped))
+  #expect(!SHA256Digest.constantTimeEqual(secret, secret.prefix(31)))
+  #expect(!SHA256Digest.constantTimeEqual(secret, Data()))
+}

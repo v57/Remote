@@ -60,6 +60,12 @@ public enum SHA256Digest {
   }
 
   /// Lowercase hex, as certificate fingerprints are written.
+  /// Whether two secrets match, in a time that doesn't tell how far they agree. Lengths aren't secret here.
+  public static func constantTimeEqual(_ a: some Collection<UInt8>, _ b: some Collection<UInt8>) -> Bool {
+    guard a.count == b.count else { return false }
+    return zip(a, b).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+  }
+
   public static func hex(_ data: some Sequence<UInt8>) -> String {
     hash(data).map { String(format: "%02x", $0) }.joined()
   }

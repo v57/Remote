@@ -505,7 +505,8 @@ public final class RemoteHost: @unchecked Sendable {
         let own = connection.localFingerprint
         let token = host.configuration.agentToken.flatMap { $0.isEmpty ? nil : $0 }
         if let token,
-          viewerHello.tokenProof == AgentToken.viewerProof(token: token, viewer: peer.fingerprint, host: own)
+          SHA256Digest.constantTimeEqual(
+            viewerHello.tokenProof, AgentToken.viewerProof(token: token, viewer: peer.fingerprint, host: own))
         {
           remoteLog("host", "\(viewerHello.deviceName) knows the agent token: approved")
           approve(

@@ -506,7 +506,8 @@ public final class RemoteViewer: @unchecked Sendable {
   /// The host showed it knows the agent token this viewer holds.
   private func provesToken(_ proof: Data) -> Bool {
     guard !token.isEmpty, let host = lock.withLock({ host }) else { return false }
-    return proof == AgentToken.hostProof(token: token, viewer: currentLink.localFingerprint, host: host.fingerprint)
+    return SHA256Digest.constantTimeEqual(
+      proof, AgentToken.hostProof(token: token, viewer: currentLink.localFingerprint, host: host.fingerprint))
   }
 
   /// Asks the host to run a job (one command line of RemoteInspect's job language); the answer comes to
