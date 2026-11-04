@@ -499,18 +499,22 @@ final class PairingRequests: @unchecked Sendable {
     second.close()
   }
 
-  /// A host that serves one viewer (`maxViewers` 1) turns the next away while the first watches.
-  @Test func anotherViewerIsTurnedAway() async {
+  /// A host that serves one viewer (`maxViewers` 1) lets the next ask, and turns it away if the user lets it in while the
+  /// first watches: the place belongs to the one approved.
+  @Test func anotherViewerIsTurnedAway() async throws {
     let sources = Sources()
     let host = makeHost(sources: sources, maxViewers: 1)
+    let requests = PairingRequests()
+    host.onPairingRequest = { requests.add($0) }
     let (first, probe1) = connect(host)
     #expect(await waitUntil { probe1.frames.count >= 5 })
     let (stranger, probe2) = connect(host, fingerprint: "someone-else")
-    #expect(
-      await waitUntil {
-        probe2.lock.withLock { probe2.states.contains { if case .closed = $0 { true } else { false } } }
-      })
-    #expect(host.streamCount == 1)
+    #expect(await waitUntil { requests.first != nil })
+    #expect(!probe2.closed)
+    try #require(requests.first).approve()
+    #expect(await waitUntil { probe2.closed })
+    #expect(await waitUntil { host.streamCount == 1 })
+    #expect(probe1.frames.count >= 5)
     first.close()
     stranger.close()
   }

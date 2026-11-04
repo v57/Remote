@@ -66,6 +66,7 @@ final class FakeHost: @unchecked Sendable {
   /// A new host shows a code on the viewer too; it takes the user's word on both sides to start.
   @Test func aNewHostStartsOnlyOnceTheViewerConfirmsTheCode() async throws {
     let host = makeHost()
+    defer { host.disconnect() }
     let requests = PairingRequests()
     host.onPairingRequest = { requests.add($0) }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
@@ -93,6 +94,7 @@ final class FakeHost: @unchecked Sendable {
   /// The user says the codes differ: the session ends and nothing is pinned.
   @Test func aRejectedCodeEndsTheSession() async throws {
     let host = makeHost()
+    defer { host.disconnect() }
     let requests = PairingRequests()
     host.onPairingRequest = { requests.add($0) }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
@@ -135,6 +137,7 @@ final class FakeHost: @unchecked Sendable {
     let pins = MemoryTrustStore()
     pins.pin(host: "loopback-host", name: "Test Mac", at: "192.168.1.20:47990")
     let host = makeHost(trust: MemoryTrustStore(["loopback-viewer": "Test iPad"]))
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: pins, hostKey: "192.168.1.31:47990")
     let probe = ViewerProbe()
@@ -170,6 +173,7 @@ final class FakeHost: @unchecked Sendable {
   @Test func hostAndViewerSharingATokenNeedNoCode() async {
     let requests = PairingRequests()
     let host = makeHost(token: "correct-horse-battery")
+    defer { host.disconnect() }
     host.onPairingRequest = { requests.add($0) }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let pins = MemoryTrustStore()
@@ -189,6 +193,7 @@ final class FakeHost: @unchecked Sendable {
   @Test func aWrongTokenIsAskedAbout() async {
     let requests = PairingRequests()
     let host = makeHost(token: "correct-horse-battery")
+    defer { host.disconnect() }
     host.onPairingRequest = { requests.add($0) }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let viewer = RemoteViewer(deviceName: "Agent", connection: viewerSide, trust: MemoryTrustStore())
@@ -274,6 +279,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
   /// viewer's commitment, and the user sees no request before that.
   @Test func theHostRevealsOnlyAfterTheViewerDid() async throws {
     let (host, requests) = makeHost()
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let fake = FakeViewer(viewerSide)
     host.accept(hostSide)
@@ -293,6 +299,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
   /// on the host's screen.
   @Test func aViewerCantChangeItsNonce() async throws {
     let (host, requests) = makeHost()
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let fake = FakeViewer(viewerSide)
     host.accept(hostSide)
@@ -327,6 +334,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
   /// isn't what the other side sees, so it gets no further than the first reveal.
   @Test func aRelayedPairingStops() async throws {
     let (host, requests) = makeHost()
+    defer { host.disconnect() }
     let (hostSide, relayToHost) = LoopbackTransport.pair(viewerFingerprint: "attacker-as-viewer")
     let (relayToViewer, viewerSide) = LoopbackTransport.pair(hostFingerprint: "attacker-as-host")
     relayToHost.start { event in
@@ -351,6 +359,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
   /// its own commitment. The screens show different codes (one chance in a million that they don't).
   @Test func aDeviceInTheMiddleShowsDifferentCodes() async throws {
     let (host, requests) = makeHost()
+    defer { host.disconnect() }
     let (hostSide, asViewer) = LoopbackTransport.pair(viewerFingerprint: "attacker-as-viewer")
     let toHost = FakeViewer(asViewer)
     host.accept(hostSide)
@@ -384,6 +393,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
     keys.devices.append(other.key.publicKey.rawRepresentation)
     other.devices.append(keys.key.publicKey.rawRepresentation)
     let (host, requests) = makeHost(deviceKeys: keys)
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let pins = MemoryTrustStore()
     let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: pins, hostKey: "mac.local")
@@ -402,6 +412,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
   /// A key this vault doesn't list, however well it signs, gets the ordinary pairing.
   @Test func aDeviceKeyFromElsewhereGetsACode() async {
     let (host, requests) = makeHost(deviceKeys: TestDeviceKeys())
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let viewer = RemoteViewer(deviceName: "Stranger", connection: viewerSide, trust: MemoryTrustStore())
     viewer.deviceKeys = TestDeviceKeys()
@@ -418,6 +429,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
     let viewerKeys = TestDeviceKeys()
     hostKeys.devices.append(viewerKeys.key.publicKey.rawRepresentation)
     let (host, requests) = makeHost(deviceKeys: hostKeys)
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
     viewer.deviceKeys = viewerKeys
@@ -457,6 +469,9 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
       host.accept(hostSide)
       viewer.say(.hello(Hello(role: .viewer, deviceName: "Fake", codecs: [.h264], streamID: 1)))
     }
+
+    // A host left streaming would hold its encoder for the rest of the run.
+    deinit { host.disconnect() }
 
     var bye: String? {
       viewer.messages.lazy.compactMap { if case .bye(let reason) = $0 { reason } else { nil } }.first
@@ -583,6 +598,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
     let host = RemoteHost(
       configuration: .init(deviceName: "Test Mac", fps: 60), trust: trust, injector: injector,
       makeSource: { SyntheticSource(width: 640, height: 360) })
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let probe = ViewerProbe()
@@ -601,6 +617,7 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
     let host = RemoteHost(
       configuration: .init(deviceName: "Test Mac", fps: 60), trust: trust, injector: RecordingInjector(),
       makeSource: { SyntheticSource(width: 640, height: 360) })
+    defer { host.disconnect() }
     let requests = PairingRequests()
     host.onPairingRequest = { requests.add($0) }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
@@ -716,6 +733,7 @@ struct TestSigner: TrustSigner {
     let host = RemoteHost(
       configuration: .init(deviceName: "Test Mac", fps: 60), trust: trust, injector: RecordingInjector(),
       makeSource: { SyntheticSource(width: 640, height: 360) })
+    defer { host.disconnect() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
     let fake = FakeViewer(viewerSide)
     host.accept(hostSide)
@@ -771,6 +789,7 @@ struct TestSigner: TrustSigner {
 
   @Test func devicesWaitingTakeNoPlaceFromApprovedOnes() async throws {
     let (host, requests, _) = makeHost(maxViewers: 1)
+    defer { host.disconnect() }
     // More than maxViewers ask at once: all of them reach the user.
     let first = ask(host, as: "viewer-a")
     let second = ask(host, as: "viewer-b")
@@ -790,6 +809,7 @@ struct TestSigner: TrustSigner {
 
   @Test func theQueueOfThoseWaitingIsBounded() async throws {
     let (host, requests, _) = makeHost(maxPending: 2)
+    defer { host.disconnect() }
     _ = ask(host, as: "viewer-a")
     _ = ask(host, as: "viewer-b")
     #expect(await waitUntil { requests.all.count == 2 })
@@ -800,6 +820,7 @@ struct TestSigner: TrustSigner {
 
   @Test func aRequestNobodyAnswersGivesUpAndLeavesRoom() async throws {
     let (host, requests, withdrawn) = makeHost(maxPending: 1, timeout: 0.5)
+    defer { host.disconnect() }
     let first = ask(host, as: "viewer-a")
     #expect(await waitUntil { requests.first != nil })
     #expect(await waitUntil { bye(first) != nil })
@@ -811,6 +832,7 @@ struct TestSigner: TrustSigner {
 
   @Test func aDeviceThatLeavesWithdrawsItsRequest() async throws {
     let (host, requests, withdrawn) = makeHost()
+    defer { host.disconnect() }
     let viewer = ask(host, as: "viewer-a")
     #expect(await waitUntil { requests.first != nil })
     viewer.connection.close()
@@ -819,6 +841,7 @@ struct TestSigner: TrustSigner {
 
   @Test func anAnswerAppliesToTheRequestOnScreen() async throws {
     let (host, requests, _) = makeHost()
+    defer { host.disconnect() }
     let victim = ask(host, as: "viewer-a", name: "My iPad")
     #expect(await waitUntil { requests.all.count == 1 })
     var queue = PairingQueue()
@@ -867,6 +890,7 @@ struct TestSigner: TrustSigner {
 
   @Test func approvingADeviceApprovesItsOtherStreams() async throws {
     let (host, requests, withdrawn) = makeHost()
+    defer { host.disconnect() }
     let first = ask(host, as: "viewer-a", stream: 1)
     let second = ask(host, as: "viewer-a", stream: 2)
     #expect(await waitUntil { requests.all.count == 2 })
