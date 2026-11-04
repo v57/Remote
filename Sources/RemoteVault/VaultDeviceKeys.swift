@@ -35,7 +35,7 @@ public final class VaultDeviceKeys: DeviceKeys, @unchecked Sendable {
   func isDevice(_ rawKey: Data) -> Bool {
     let blob = SSHWire.string("ecdsa-sha2-nistp256") + SSHWire.string("nistp256") + SSHWire.string(Data([0x04]) + rawKey)
     let encoded = blob.base64EncodedString()
-    let devices = (try? store.records(VaultDeviceKey.self)) ?? []
+    let devices = (try? store.trustedDeviceKeys()) ?? []
     return devices.contains { $0.publicKey.split(whereSeparator: \.isWhitespace).dropFirst().first == Substring(encoded) }
   }
 
