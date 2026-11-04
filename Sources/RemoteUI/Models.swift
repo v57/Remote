@@ -296,7 +296,8 @@ public final class HostController {
   public private(set) var isSharing = false
   public private(set) var state: RemoteHost.State = .idle
   public private(set) var error: String?
-  public var pendingRequest: RemoteHost.PairingRequest?
+  /// The devices waiting for the user's answer.
+  public let pairing = PairingPrompt()
   public private(set) var trustedViewers: [(fingerprint: String, name: String, grant: Grant)] = []
   public var source: Source = .display
   /// The window shared when `source` is `.window`.
@@ -418,13 +419,14 @@ public final class HostController {
       host.onPairingRequest = { [weak self] request in
         Task { @MainActor in
           guard let self else { return }
-          if self.approvesEveryone { request.approveOnce() } else { self.pendingRequest = request }
+          if self.approvesEveryone { request.approveOnce() } else { self.pairing.add(request) }
         }
       }
+      host.onPairingWithdrawn = { [weak self] id in Task { @MainActor in self?.pairing.withdraw(id) } }
       host.onStateChange = { [weak self] state in
         Task { @MainActor in
           self?.state = state
-          if state == .idle { self?.pendingRequest = nil }
+          if state == .idle { self?.pairing.clear() }
           self?.reloadTrusted()
         }
       }
@@ -456,7 +458,7 @@ public final class HostController {
     activity = nil
     isSharing = false
     state = .idle
-    pendingRequest = nil
+    pairing.clear()
   }
 
   public func revoke(_ fingerprint: String) {

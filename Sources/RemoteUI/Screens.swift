@@ -445,22 +445,24 @@ public struct HostPanel: View {
       }
     }
     .kitDialog(
-      "Allow \(controller.pendingRequest?.deviceName ?? "this device") to connect to \(Self.thisDeviceInSentence)?",
+      "Allow \(shown?.deviceName ?? "this device") to connect to \(Self.thisDeviceInSentence)?",
       isPresented: Binding(
-        get: { controller.pendingRequest != nil },
-        set: { if !$0 { controller.pendingRequest?.deny(); controller.pendingRequest = nil } }),
+        get: { shown != nil },
+        set: { if !$0, let shown { controller.pairing.answer(shown.id, grant: nil) } }),
       message: "Check that it shows the same code.", systemImage: "checkmark.shield", confirm: "Allow"
     ) {
       VStack(spacing: KitMetrics.gutter) {
-        KitSafetyCode(controller.pendingRequest?.code ?? "", groupSize: 3, columns: 2)
+        KitSafetyCode(shown?.code ?? "", groupSize: 3, columns: 2)
         KitPicker(selection: $access, options: Self.accessOptions)
       }
     } action: {
-      controller.pendingRequest?.approve(access)
-      controller.pendingRequest = nil
-      access = .fullControl
+      // The request this dialog showed; another that came in meanwhile waits for its own.
+      if let shown { controller.pairing.answer(shown.id, grant: access) }
     }
+    .onChange(of: shown?.id) { access = .fullControl }
   }
+
+  private var shown: RemoteHost.PairingRequest? { controller.pairing.shown }
 
   private static let accessOptions: [(String, Grant)] = [("Full control", .fullControl), ("View only", .viewOnly)]
 

@@ -305,9 +305,10 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
 
 final class PairingRequests: @unchecked Sendable {
   private let lock = NSLock()
-  private var all: [RemoteHost.PairingRequest] = []
-  func add(_ r: RemoteHost.PairingRequest) { lock.withLock { all.append(r) } }
-  var first: RemoteHost.PairingRequest? { lock.withLock { all.first } }
+  private var stored: [RemoteHost.PairingRequest] = []
+  func add(_ r: RemoteHost.PairingRequest) { lock.withLock { stored.append(r) } }
+  var first: RemoteHost.PairingRequest? { lock.withLock { stored.first } }
+  var all: [RemoteHost.PairingRequest] { lock.withLock { stored } }
 }
 
 /// A host for a real device to connect to, for diagnosing networks: `REMOTE_TEST_SERVE=<seconds>` shares the test

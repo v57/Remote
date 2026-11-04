@@ -724,3 +724,168 @@ struct TestSigner: TrustSigner {
     #expect(!fake.messages.contains { if case .pairing(.approved) = $0 { true } else { false } })
   }
 }
+
+
+/// Anyone on the network can ask: asking must not cost the people already in their place, or put words in a dialog
+/// someone is about to click (Ideas/Security/design.md, R5).
+@Suite(.serialized) struct PairingQueueTests {
+  func makeHost(maxViewers: Int = 4, maxPending: Int = 8, timeout: Double = 120) -> (RemoteHost, PairingRequests, Withdrawn) {
+    var configuration = RemoteHost.Configuration(deviceName: "Test Mac", fps: 60)
+    configuration.maxViewers = maxViewers
+    configuration.maxPending = maxPending
+    configuration.pairingTimeout = timeout
+    let host = RemoteHost(
+      configuration: configuration, trust: MemoryTrustStore(), injector: RecordingInjector(),
+      makeSource: { SyntheticSource(width: 640, height: 360) })
+    let requests = PairingRequests()
+    let withdrawn = Withdrawn()
+    host.onPairingRequest = { requests.add($0) }
+    host.onPairingWithdrawn = { withdrawn.add($0) }
+    return (host, requests, withdrawn)
+  }
+
+  /// A viewer the host doesn't know, asking for a code.
+  func ask(_ host: RemoteHost, as fingerprint: String, name: String = "Fake", stream: UInt64 = 1) -> FakeViewer {
+    let (hostSide, viewerSide) = LoopbackTransport.pair(viewerFingerprint: fingerprint)
+    let viewer = FakeViewer(viewerSide)
+    host.accept(hostSide)
+    let nonce = PairingCode.nonce()
+    let commitment = PairingCode.commitment(side: .viewer, fingerprint: fingerprint, nonce: nonce)
+    viewer.say(.hello(Hello(role: .viewer, deviceName: name, codecs: [.h264], streamID: stream, commitment: commitment)))
+    Task {
+      while !viewer.messages.contains(where: { if case .pairing(.commit) = $0 { true } else { false } }) {
+        try? await Task.sleep(for: .milliseconds(5))
+      }
+      viewer.say(.pairing(.reveal(nonce)))
+    }
+    return viewer
+  }
+
+  func bye(_ viewer: FakeViewer) -> String? {
+    viewer.messages.lazy.compactMap { if case .bye(let reason) = $0 { reason } else { nil } }.first
+  }
+
+  func approved(_ viewer: FakeViewer) -> Bool {
+    viewer.messages.contains { if case .pairing(.approved) = $0 { true } else { false } }
+  }
+
+  @Test func devicesWaitingTakeNoPlaceFromApprovedOnes() async throws {
+    let (host, requests, _) = makeHost(maxViewers: 1)
+    // More than maxViewers ask at once: all of them reach the user.
+    let first = ask(host, as: "viewer-a")
+    let second = ask(host, as: "viewer-b")
+    #expect(await waitUntil { requests.all.count == 2 })
+    #expect(bye(first) == nil)
+    #expect(bye(second) == nil)
+
+    let a = try #require(requests.all.first { $0.fingerprint == "viewer-a" })
+    let b = try #require(requests.all.first { $0.fingerprint == "viewer-b" })
+    a.approve()
+    #expect(await waitUntil { approved(first) })
+    // The limit counts when someone is let in.
+    b.approve()
+    #expect(await waitUntil { bye(second) != nil })
+    #expect(!approved(second))
+  }
+
+  @Test func theQueueOfThoseWaitingIsBounded() async throws {
+    let (host, requests, _) = makeHost(maxPending: 2)
+    _ = ask(host, as: "viewer-a")
+    _ = ask(host, as: "viewer-b")
+    #expect(await waitUntil { requests.all.count == 2 })
+    let third = ask(host, as: "viewer-c")
+    #expect(await waitUntil { bye(third) != nil })
+    #expect(requests.all.count == 2)
+  }
+
+  @Test func aRequestNobodyAnswersGivesUpAndLeavesRoom() async throws {
+    let (host, requests, withdrawn) = makeHost(maxPending: 1, timeout: 0.5)
+    let first = ask(host, as: "viewer-a")
+    #expect(await waitUntil { requests.first != nil })
+    #expect(await waitUntil { bye(first) != nil })
+    #expect(await waitUntil { withdrawn.ids.contains(requests.first!.id) })
+    #expect(await waitUntil { host.streamCount == 0 })
+    _ = ask(host, as: "viewer-b")
+    #expect(await waitUntil { requests.all.count == 2 })
+  }
+
+  @Test func aDeviceThatLeavesWithdrawsItsRequest() async throws {
+    let (host, requests, withdrawn) = makeHost()
+    let viewer = ask(host, as: "viewer-a")
+    #expect(await waitUntil { requests.first != nil })
+    viewer.connection.close()
+    #expect(await waitUntil { withdrawn.ids == [requests.first!.id] })
+  }
+
+  @Test func anAnswerAppliesToTheRequestOnScreen() async throws {
+    let (host, requests, _) = makeHost()
+    let victim = ask(host, as: "viewer-a", name: "My iPad")
+    #expect(await waitUntil { requests.all.count == 1 })
+    var queue = PairingQueue()
+    queue.add(requests.all[0])
+    queue.showNext()
+    let onScreen = try #require(queue.shown)
+    // The attacker asks while the user is about to click Allow: what's on screen doesn't change.
+    let attacker = ask(host, as: "viewer-b", name: "My iPad")
+    #expect(await waitUntil { requests.all.count == 2 })
+    queue.add(requests.all[1])
+    queue.showNext()
+    #expect(queue.shown?.id == onScreen.id)
+
+    let answered = queue.take(onScreen.id)
+    try #require(answered).approve()
+    #expect(await waitUntil { approved(victim) })
+    #expect(!approved(attacker))
+    // The dialog answered once: a second click, meant for what was there, finds nothing to answer.
+    let again = queue.take(onScreen.id)
+    #expect(again == nil)
+    #expect(queue.shown == nil)
+    queue.showNext()
+    #expect(queue.shown?.fingerprint == "viewer-b")
+    let late = queue.take(onScreen.id)
+    #expect(late == nil)
+    #expect(queue.shown?.fingerprint == "viewer-b")
+  }
+
+  @Test func aRequestThatLeavesTheScreenDoesntMoveTheNextUnderTheClick() throws {
+    var queue = PairingQueue()
+    let request = { (id: UUID) in
+      RemoteHost.PairingRequest(id: id, deviceName: "x", fingerprint: "y", code: "000000") { _, _ in }
+    }
+    let (a, b) = (UUID(), UUID())
+    queue.add(request(a))
+    queue.add(request(b))
+    queue.showNext()
+    let wasShown = queue.withdraw(a)
+    #expect(wasShown)
+    #expect(queue.shown == nil)  // the caller waits a moment before the next
+    queue.showNext()
+    #expect(queue.shown?.id == b)
+    let wasShownAgain = queue.withdraw(a)
+    #expect(!wasShownAgain)
+  }
+
+  @Test func approvingADeviceApprovesItsOtherStreams() async throws {
+    let (host, requests, withdrawn) = makeHost()
+    let first = ask(host, as: "viewer-a", stream: 1)
+    let second = ask(host, as: "viewer-a", stream: 2)
+    #expect(await waitUntil { requests.all.count == 2 })
+    requests.all[0].approve(.viewOnly)
+    #expect(await waitUntil { approved(first) && approved(second) })
+    #expect(await waitUntil { withdrawn.ids.contains(requests.all[1].id) })
+  }
+
+  @Test func aDeviceNameCantRearrangeTheDialog() {
+    #expect(RemoteHost.PairingRequest.displayName("iPad\u{202E}daPi\nline two\u{0007}") == "iPaddaPiline two")
+    #expect(RemoteHost.PairingRequest.displayName("  \n ") == "Unnamed device")
+    #expect(RemoteHost.PairingRequest.displayName(String(repeating: "a", count: 500)).count == 64)
+    #expect(RemoteHost.PairingRequest.displayName("Анна’s iPad") == "Анна’s iPad")
+  }
+}
+
+final class Withdrawn: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: [UUID] = []
+  var ids: [UUID] { lock.withLock { stored } }
+  func add(_ id: UUID) { lock.withLock { stored.append(id) } }
+}

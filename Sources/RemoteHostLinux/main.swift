@@ -81,19 +81,15 @@ if value("--window") == nil, !arguments.contains("--desktop") {
     make: { id in X11Windows.window(id).map { X11CaptureSource(window: $0) } })
 }
 
-/// Pairing requests waiting for a y on the console.
-final class Pending: @unchecked Sendable {
-  let lock = NSLock()
-  var requests: [RemoteHost.PairingRequest] = []
-}
-let pending = Pending()
-host.onPairingRequest = { [approvesEveryone, pending] request in
+/// Pairing requests waiting for an answer on the console.
+let pairing = ConsolePairing()
+host.onPairingWithdrawn = { [pairing] id in pairing.withdraw(id) }
+host.onPairingRequest = { [approvesEveryone, pairing] request in
   if approvesEveryone {
     print("Remote: approved \(request.deviceName)")
-    return request.approve()
+    return request.approveOnce()
   }
-  pending.lock.withLock { pending.requests.append(request) }
-  print("Remote: \(request.deviceName) wants to connect, code \(request.code). Let it in? [y: full control, v: view only, N]")
+  pairing.add(request)
 }
 host.onStateChange = { state in
   switch state {
@@ -123,15 +119,7 @@ if !CommandLine.arguments.contains("--no-advertise") {
   }
 }
 
-Thread.detachNewThread { [pending] in
-  while let line = readLine() {
-    guard let request = pending.lock.withLock({ pending.requests.isEmpty ? nil : pending.requests.removeFirst() })
-    else { continue }
-    switch line.lowercased().prefix(1) {
-    case "y": request.approve(.fullControl)
-    case "v": request.approve(.viewOnly)
-    default: request.deny()
-    }
-  }
+Thread.detachNewThread { [pairing] in
+  while let line = readLine() { pairing.answer(line) }
 }
 dispatchMain()

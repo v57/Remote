@@ -278,3 +278,89 @@ public final class FileTrustStore: TrustStore, @unchecked Sendable {
     }
   }
 }
+
+/// The requests waiting for the user's answer: one is shown at a time, in the order they came, and an answer applies to
+/// the one shown when the user gave it, however many arrive meanwhile. A request that comes in can't take over a dialog
+/// someone is about to click, and one that gives up doesn't leave its place to the next without a gap (the caller's).
+public struct PairingQueue: Sendable {
+  public private(set) var shown: RemoteHost.PairingRequest?
+  private var waiting: [RemoteHost.PairingRequest] = []
+
+  public init() {}
+
+  public var isEmpty: Bool { shown == nil && waiting.isEmpty }
+
+  public mutating func add(_ request: RemoteHost.PairingRequest) {
+    if shown?.id == request.id || waiting.contains(where: { $0.id == request.id }) { return }
+    waiting.append(request)
+  }
+
+  /// Puts the next request on screen, if none is.
+  public mutating func showNext() {
+    if shown == nil, !waiting.isEmpty { shown = waiting.removeFirst() }
+  }
+
+  /// Forgets a request. True if it was the one on screen.
+  @discardableResult public mutating func withdraw(_ id: UUID) -> Bool {
+    waiting.removeAll { $0.id == id }
+    guard shown?.id == id else { return false }
+    shown = nil
+    return true
+  }
+
+  /// The request to answer, if `id` is still the one on screen; it leaves the screen. Nil otherwise, and nothing changes.
+  public mutating func take(_ id: UUID) -> RemoteHost.PairingRequest? {
+    guard let request = shown, request.id == id else { return nil }
+    shown = nil
+    return request
+  }
+
+  public mutating func removeAll() {
+    shown = nil
+    waiting = []
+  }
+}
+
+/// `PairingQueue` on a console: one question at a time, so a typed answer can't land on a request nobody saw yet.
+public final class ConsolePairing: @unchecked Sendable {
+  private let lock = NSLock()
+  private var queue = PairingQueue()
+
+  public init() {}
+
+  public func add(_ request: RemoteHost.PairingRequest) {
+    lock.withLock { queue.add(request) }
+    askNext()
+  }
+
+  public func withdraw(_ id: UUID) {
+    if lock.withLock({ queue.withdraw(id) }) { print("Remote: that device stopped waiting.") }
+    askNext()
+  }
+
+  /// A line typed at the console: y lets the device on screen in, v to watch only, anything else turns it away. Lines
+  /// with nothing on screen count for nothing.
+  public func answer(_ line: String) {
+    let request = lock.withLock { () -> RemoteHost.PairingRequest? in
+      guard let id = queue.shown?.id else { return nil }
+      return queue.take(id)
+    }
+    guard let request else { return }
+    switch line.lowercased().prefix(1) {
+    case "y": request.approve(.fullControl)
+    case "v": request.approve(.viewOnly)
+    default: request.deny()
+    }
+    askNext()
+  }
+
+  private func askNext() {
+    let request = lock.withLock { () -> RemoteHost.PairingRequest? in
+      guard queue.shown == nil else { return nil }
+      queue.showNext()
+      return queue.shown
+    }
+    guard let request else { return }
+    print("Remote: \(request.deviceName) wants to connect, code \(request.code). Let it in? [y: full control, v: view only, N]")
+  }
+}

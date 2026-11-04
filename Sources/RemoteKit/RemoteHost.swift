@@ -21,8 +21,11 @@ public final class RemoteHost: @unchecked Sendable {
     public var agentToken: String?
     /// Let viewers' jobs launch and quit apps, read their output and the clipboard (Ideas/Remote Agents.md).
     public var hostTools = false
-    /// How many different viewers may watch at once.
+    /// How many different approved viewers may watch at once.
     public var maxViewers = 4
+    /// How many connections may wait for the user's answer at once, and for how long (seconds).
+    public var maxPending = 8
+    public var pairingTimeout: Double = 120
 
     public init(
       deviceName: String, codecs: [VideoCodec] = [.hevc, .h264], bitrate: Int = 20_000_000,
@@ -38,7 +41,9 @@ public final class RemoteHost: @unchecked Sendable {
   }
 
   public struct PairingRequest: Sendable, Identifiable {
-    public var id: String { fingerprint }
+    /// This connection's request: a device can't take over the answer to an earlier one.
+    public let id: UUID
+    /// As the device calls itself, cleaned (`PairingRequest.displayName`), which proves nothing: the code does.
     public let deviceName: String
     public let fingerprint: String
     public let code: String
@@ -47,6 +52,19 @@ public final class RemoteHost: @unchecked Sendable {
     /// For this connection only: it asks again next time (a Debug run's auto-approval, which keeps no record).
     public func approveOnce(_ grant: Grant = .fullControl) { decide(grant, false) }
     public func deny() { decide(nil, false) }
+
+    /// A device's name fit for a dialog: it chose it, so no control or direction characters to rearrange the text, and
+    /// a short line.
+    public static func displayName(_ name: String) -> String {
+      let kept = name.unicodeScalars.filter { scalar in
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned: false
+        default: true
+        }
+      }
+      let clean = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespacesAndNewlines)
+      return clean.isEmpty ? "Unnamed device" : String(clean.prefix(64))
+    }
   }
 
   public enum State: Sendable, Equatable {
@@ -86,7 +104,10 @@ public final class RemoteHost: @unchecked Sendable {
   /// The most streams one viewer may open.
   public var maxStreams = 8
 
+  /// A device waits for the user's answer. Several can at once: keep them in a `PairingQueue`.
   public var onPairingRequest: (@Sendable (PairingRequest) -> Void)?
+  /// A request that needs no answer any more: the device left, it timed out, or another stream of its was approved.
+  public var onPairingWithdrawn: (@Sendable (UUID) -> Void)?
   public var onStateChange: (@Sendable (State) -> Void)?
 
   public init(
@@ -153,7 +174,9 @@ public final class RemoteHost: @unchecked Sendable {
 
   /// Decides what a new connection's session is, once its viewer and stream are known.
   func place(_ candidate: Session, peer: PeerIdentity, stream: UInt64) -> Placement {
-    // A viewer may open several streams; up to `maxViewers` viewers may watch at once.
+    // A viewer may open several streams, and up to `maxViewers` approved viewers may watch at once: one nobody approved
+    // takes no place from them, or anyone on the network could fill the host (`admit` checks again on approval). Those
+    // waiting are bounded on their own.
     lock.withLock {
       connecting.removeAll { $0 === candidate }
       if let same = sessions.first(where: {
@@ -162,12 +185,26 @@ public final class RemoteHost: @unchecked Sendable {
         return .moved(into: same)
       }
       let mine = sessions.filter { $0.peerFingerprint == peer.fingerprint }
-      let viewers = Set(sessions.compactMap(\.peerFingerprint))
-      guard mine.count < maxStreams, viewers.contains(peer.fingerprint) || viewers.count < configuration.maxViewers
-      else { return .busy }
+      let waiting = sessions.filter { !$0.isApproved }.count
+      guard mine.count < maxStreams, waiting < configuration.maxPending else { return .busy }
       sessions.append(candidate)
       return .primary
     }
+  }
+
+  /// Lets a viewer in, if there's room for it among those approved.
+  func admit(_ session: Session, fingerprint: String, grant: Grant) -> Bool {
+    lock.withLock {
+      let viewers = Set(sessions.filter { $0 !== session && $0.isApproved }.compactMap(\.peerFingerprint))
+      guard viewers.contains(fingerprint) || viewers.count < configuration.maxViewers else { return false }
+      session.markApproved(grant)
+      return true
+    }
+  }
+
+  /// The viewer's other streams waiting for an answer: the user has just answered for this device.
+  func waitingStreams(of fingerprint: String, besides session: Session) -> [Session] {
+    lock.withLock { sessions.filter { $0 !== session && !$0.isApproved && $0.peerFingerprint == fingerprint } }
   }
 
   func ended(_ session: Session) {
@@ -202,6 +239,8 @@ public final class RemoteHost: @unchecked Sendable {
     /// The code exchange (`PairingState`): this side's nonce, once it committed to it; the code once both are out.
     var nonce: Data?
     var codeShown = false
+    /// The request the user hasn't answered yet.
+    var requestID: UUID?
     /// Which of the viewer's streams this is, and whether the host has placed it yet.
     var streamID: UInt64 = 0
     var placed = false
@@ -332,6 +371,13 @@ public final class RemoteHost: @unchecked Sendable {
     var peerFingerprint: String? { lock.withLock { peer?.fingerprint } }
     var isApproved: Bool { lock.withLock { approved } }
 
+    func markApproved(_ new: Grant) {
+      lock.withLock {
+        approved = true
+        grant = new
+      }
+    }
+
     init(host: RemoteHost, connection: any Connection) {
       self.host = host
       self.connection = connection
@@ -437,7 +483,10 @@ public final class RemoteHost: @unchecked Sendable {
             streamID = viewerHello.streamID
           }
           switch host.place(self, peer: peer, stream: viewerHello.streamID) {
-          case .primary: break
+          case .primary:
+            DispatchQueue.global().asyncAfter(deadline: .now() + host.configuration.pairingTimeout) { [weak self] in
+              self?.giveUpWaiting()
+            }
           case .moved(let current):
             movedInto = current
             current.move(to: connection, link: lock.withLock { connectionID }, forwarder: self)
@@ -450,6 +499,7 @@ public final class RemoteHost: @unchecked Sendable {
         }
         lock.withLock {
           hello = viewerHello
+          self.hello?.deviceName = PairingRequest.displayName(viewerHello.deviceName)
           awaitingViewer = viewerHello.needsCode
         }
         let own = connection.localFingerprint
@@ -539,9 +589,12 @@ public final class RemoteHost: @unchecked Sendable {
       let code = PairingCode.make(
         viewerNonce: viewerNonce, hostNonce: nonce, viewer: peer.fingerprint, host: connection.localFingerprint)
       host.onStateChange?(.pairing(viewer: hello.deviceName, code: code))
-      let request = PairingRequest(deviceName: hello.deviceName, fingerprint: peer.fingerprint, code: code) {
+      let id = UUID()
+      lock.withLock { requestID = id }
+      let request = PairingRequest(id: id, deviceName: hello.deviceName, fingerprint: peer.fingerprint, code: code) {
         [weak self] grant, remember in
         guard let self else { return }
+        self.lock.withLock { self.requestID = nil }
         if let grant {
           self.approve(remember: remember, grant: grant)
         } else {
@@ -554,15 +607,38 @@ public final class RemoteHost: @unchecked Sendable {
 
     func approve(remember: Bool, grant: Grant, tokenProof: Data = Data()) {
       guard let peer = lock.withLock({ peer }), let hello = lock.withLock({ hello }) else { return }
-      if remember { host.trust.trust(peer.fingerprint, name: hello.deviceName, grant: grant) }
-      lock.withLock {
-        approved = true
-        self.grant = grant
+      guard host.admit(self, fingerprint: peer.fingerprint, grant: grant) else {
+        send(.bye(reason: "\(host.configuration.deviceName) is already shared with as many devices as it can."))
+        return DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [connection] in connection.close() }
       }
+      if remember { host.trust.trust(peer.fingerprint, name: hello.deviceName, grant: grant) }
       guard grantHolds() else { return }
+      withdrawRequest()
       send(.pairing(.approved(grant: grant, tokenProof: tokenProof)))
       watchGrant()
       beginIfReady()
+      guard remember else { return }
+      // The user answered for this device: its other streams don't ask again.
+      for stream in host.waitingStreams(of: peer.fingerprint, besides: self) {
+        stream.approve(remember: false, grant: grant)
+      }
+    }
+
+    private func withdrawRequest() {
+      let id = lock.withLock { () -> UUID? in
+        defer { requestID = nil }
+        return requestID
+      }
+      if let id { host.onPairingWithdrawn?(id) }
+    }
+
+    /// Nobody answered: a request doesn't hold its place forever, or waiting ones could keep others out.
+    private func giveUpWaiting() {
+      guard !isApproved, !lock.withLock({ closed }) else { return }
+      remoteLog("host", "nobody answered this viewer")
+      send(.bye(reason: "Nobody answered on \(host.configuration.deviceName)."))
+      close()
+      teardown()
     }
 
     /// Whether an approved viewer's grant still holds; one that ran out or needs someone here ends the session. Off the
@@ -978,6 +1054,7 @@ public final class RemoteHost: @unchecked Sendable {
         defer { self.source = nil; self.encoder = nil }
         return (self.source, self.encoder)
       }
+      withdrawRequest()
       pacer.stop()
       lock.withLock { forwarder = nil }
       encoder?.invalidate()
