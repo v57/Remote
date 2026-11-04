@@ -19,7 +19,10 @@ public final class VaultDeviceKeys: DeviceKeys, @unchecked Sendable {
   init(store: VaultStore) { self.store = store }
 
   public func sign(_ message: Data) -> DeviceProof? {
-    guard let key = try? VaultIdentity.key(), let signature = try? key.signature(for: message) else { return nil }
+    // Called during a handshake, with nobody to ask: a key that needs the user signs only inside a window it already has.
+    guard let key = try? VaultIdentity.key(), let signature = try? VaultIdentity.signature(for: message, key: key) else {
+      return nil
+    }
     return DeviceProof(publicKey: key.publicKey.rawRepresentation, signature: signature.rawRepresentation)
   }
 
@@ -37,6 +40,15 @@ public final class VaultDeviceKeys: DeviceKeys, @unchecked Sendable {
     let encoded = blob.base64EncodedString()
     let devices = (try? store.trustedDeviceKeys()) ?? []
     return devices.contains { $0.publicKey.split(whereSeparator: \.isWhitespace).dropFirst().first == Substring(encoded) }
+  }
+
+  /// Whether signing now would need the user: the key is one that asks, and this app has no window open.
+  public static var mustAskBeforeSigning: Bool { !VaultIdentity.canSignWithoutAsking }
+
+  /// For what the user just clicked: opens the window a device key that needs the user signs in, asking if it has to. A no
+  /// isn't an error here: the proof is left out and the other side asks for a code.
+  public static func confirmPresence(reason: String) async {
+    try? await VaultIdentity.confirmPresence(reason: reason)
   }
 
   /// Puts this device's key where the user's other devices find it (it writes only when something changed).
@@ -174,7 +186,7 @@ public struct DeviceTrustSigner: TrustSigner {
 
   public func sign(_ message: Data) -> Data? {
     switch key {
-    case .enclave(let key): try? key.signature(for: message).rawRepresentation
+    case .enclave(let key): try? VaultIdentity.signature(for: message, key: key).rawRepresentation
     case .software(let key): try? key.signature(for: message).rawRepresentation
     }
   }

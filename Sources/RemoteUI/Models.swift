@@ -45,6 +45,20 @@ enum Device {
     return try DeviceIdentity.loadOrCreate(name: name)
   }
 
+  /// Runs `then`, first opening the window a device key that needs the user signs in if it has to: only for what the user
+  /// just clicked. A no still runs it: the proof or the remembered approval is left out, and the other side asks for a code.
+  @MainActor static func whileSigning(_ reason: String, then: @escaping @MainActor () -> Void) {
+    #if !os(Linux) && !os(Windows)
+      guard VaultDeviceKeys.mustAskBeforeSigning else { return then() }
+      Task { @MainActor in
+        await VaultDeviceKeys.confirmPresence(reason: reason)
+        then()
+      }
+    #else
+      then()
+    #endif
+  }
+
   /// Hosts this device verified and viewers it let in, signed with this device's key in the vault. Where the vault
   /// can't open, for this run only: nobody gets in on the strength of something this device can't check.
   static let knownHosts: any TrustStore = VaultTrustRecords.store(scope: "hosts") ?? MemoryTrustStore()
@@ -469,12 +483,14 @@ public final class HostController {
 
   /// Changes what an approved viewer may do, at once if it's connected.
   public func setGrant(_ grant: Grant, for fingerprint: String) {
-    if var entry = trust.entry(fingerprint) {
-      entry.grant = grant
-      trust.save(entry)
+    Device.whileSigning("remember what this viewer may do") { [self] in
+      if var entry = trust.entry(fingerprint) {
+        entry.grant = grant
+        trust.save(entry)
+      }
+      host?.setGrant(grant, viewer: fingerprint)
+      reloadTrusted()
     }
-    host?.setGrant(grant, viewer: fingerprint)
-    reloadTrusted()
   }
 
   private func reloadTrusted() {
@@ -494,7 +510,7 @@ public final class SessionStore {
   public func open(_ host: DiscoveredHost, window: UInt32 = 0) -> ViewerSession {
     let session = ViewerSession(host: host, window: window)
     sessions[session.id] = session
-    session.start()
+    Device.whileSigning("show \(host.name) this is your device") { session.start() }
     return session
   }
 

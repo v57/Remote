@@ -28,7 +28,12 @@ public final class PairingPrompt {
   public func answer(_ id: UUID, grant: Grant?) {
     guard let request = queue.take(id) else { return }
     shown = nil
-    if let grant { request.approve(grant) } else { request.deny() }
+    if let grant {
+      // Approving remembers the viewer, signed with this device's key.
+      Device.whileSigning("remember this viewer") { request.approve(grant) }
+    } else {
+      request.deny()
+    }
     startGap()
   }
 

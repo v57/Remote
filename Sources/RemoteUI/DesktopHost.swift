@@ -159,12 +159,14 @@ public final class HostController {
 
   /// Changes what an approved viewer may do, at once if it's connected.
   public func setGrant(_ grant: Grant, for fingerprint: String) {
-    if var entry = trust.entry(fingerprint) {
-      entry.grant = grant
-      trust.save(entry)
+    Device.whileSigning("remember what this viewer may do") { [self] in
+      if var entry = trust.entry(fingerprint) {
+        entry.grant = grant
+        trust.save(entry)
+      }
+      host?.setGrant(grant, viewer: fingerprint)
+      reloadTrusted()
     }
-    host?.setGrant(grant, viewer: fingerprint)
-    reloadTrusted()
   }
 
   private func reloadTrusted() {
