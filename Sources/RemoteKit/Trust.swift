@@ -85,34 +85,104 @@ public final class MemoryTrustStore: TrustStore, @unchecked Sendable {
   public func revoke(_ fingerprint: String) { _ = lock.withLock { stored.removeValue(forKey: fingerprint) } }
 }
 
-public final class DefaultsTrustStore: TrustStore, @unchecked Sendable {
-  private let key: String
-  private let defaults: UserDefaults
-  private let lock = NSLock()
+/// Signs what this device approved, with a key no other process of the user can use where the platform has one: the
+/// Secure Enclave's on Apple platforms. `SignedTrustStore` reads nothing else.
+public protocol TrustSigner: Sendable {
+  func sign(_ message: Data) -> Data?
+  func isValid(_ signature: Data, of message: Data) -> Bool
+}
 
-  public init(key: String, defaults: UserDefaults = .standard) {
-    self.key = key
-    self.defaults = defaults
+/// An entry and this device's signature over it.
+public struct SignedTrustRecord: Codable, Sendable, Equatable {
+  public var entry: TrustEntry
+  public var signature: Data
+
+  public init(entry: TrustEntry, signature: Data) {
+    self.entry = entry
+    self.signature = signature
+  }
+}
+
+/// Where signed entries are kept: the vault on Apple platforms, a file on Linux and Windows. Nothing here has to be
+/// out of reach, since what isn't signed by this device doesn't count.
+public protocol TrustRecords: AnyObject, Sendable {
+  var all: [SignedTrustRecord] { get }
+  func put(_ record: SignedTrustRecord)
+  func remove(fingerprint: String)
+}
+
+/// The approvals an app acts on: an entry counts only if this device's key signed it for this scope, so `defaults
+/// write` or an edited file can't let a viewer in or change what it may do. Without a working key nothing counts and
+/// nothing is remembered, so every device is asked about. Deleting an entry, or putting back one that was revoked,
+/// stays possible for whoever can write the records.
+public final class SignedTrustStore: TrustStore, @unchecked Sendable {
+  private let scope: String
+  private let signer: any TrustSigner
+  private let records: any TrustRecords
+
+  /// `scope`: what the entries mean, "viewers" for those let in and "hosts" for those verified, so one can't pass for
+  /// the other.
+  public init(scope: String, signer: any TrustSigner, records: any TrustRecords) {
+    self.scope = scope
+    self.signer = signer
+    self.records = records
   }
 
-  public var entries: [TrustEntry] { lock.withLock { load() } }
+  public var entries: [TrustEntry] {
+    records.all.filter { signer.isValid($0.signature, of: Self.message(scope: scope, $0.entry)) }.map(\.entry)
+  }
+
   public func save(_ entry: TrustEntry) {
+    guard let signature = signer.sign(Self.message(scope: scope, entry)) else {
+      return remoteLog("trust", "this device can't sign, so \(entry.name) isn't remembered")
+    }
+    records.put(SignedTrustRecord(entry: entry, signature: signature))
+  }
+
+  public func revoke(_ fingerprint: String) { records.remove(fingerprint: fingerprint) }
+
+  static func message(scope: String, _ entry: TrustEntry) -> Data {
+    var w = WireWriter()
+    w.string("v57.remote.trust.1")
+    w.string(scope)
+    w.string(entry.fingerprint)
+    w.string(entry.name)
+    w.u32(UInt32(entry.endpoints.count))
+    for endpoint in entry.endpoints { w.string(endpoint) }
+    w.grant(entry.grant)
+    return w.data
+  }
+}
+
+/// Signed entries in a JSON file only the user can read, written on every change: for a console host that usually ends
+/// by being killed.
+public final class FileTrustRecords: TrustRecords, @unchecked Sendable {
+  private let url: URL
+  private let lock = NSLock()
+  private var stored: [SignedTrustRecord]
+
+  public init(url: URL) {
+    self.url = url
+    stored = (try? JSONDecoder().decode([SignedTrustRecord].self, from: Data(contentsOf: url))) ?? []
+  }
+
+  public var all: [SignedTrustRecord] { lock.withLock { stored } }
+
+  public func put(_ record: SignedTrustRecord) {
     update {
-      $0.removeAll { $0.fingerprint == entry.fingerprint }
-      $0.append(entry)
+      $0.removeAll { $0.entry.fingerprint == record.entry.fingerprint }
+      $0.append(record)
     }
   }
-  public func revoke(_ fingerprint: String) { update { $0.removeAll { $0.fingerprint == fingerprint } } }
 
-  private func load() -> [TrustEntry] {
-    defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([TrustEntry].self, from: $0) } ?? []
-  }
+  public func remove(fingerprint: String) { update { $0.removeAll { $0.entry.fingerprint == fingerprint } } }
 
-  private func update(_ change: (inout [TrustEntry]) -> Void) {
+  private func update(_ change: (inout [SignedTrustRecord]) -> Void) {
     lock.withLock {
-      var list = load()
-      change(&list)
-      defaults.set(try? JSONEncoder().encode(list), forKey: key)
+      change(&stored)
+      try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try? JSONEncoder().encode(stored).write(to: url, options: .atomic)
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
   }
 }
@@ -179,8 +249,8 @@ public enum AgentToken {
   }
 }
 
-/// Approvals in a JSON file, written on every change: for a console host that usually ends by being killed, before
-/// UserDefaults would have saved.
+/// Unsigned entries in a JSON file: remote-cli's pins, a tool that has no key out of its user's reach anyway. Approvals
+/// go through `SignedTrustStore`, since anyone who can edit this file can change what it says.
 public final class FileTrustStore: TrustStore, @unchecked Sendable {
   private let url: URL
   private let lock = NSLock()

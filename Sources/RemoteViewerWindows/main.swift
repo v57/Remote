@@ -44,9 +44,7 @@ do { connection = try WindowsQUIC.connect(host: hostName, port: port, identity: 
 }
 
 /// The hosts paired with before, in %APPDATA%\v57\Remote.
-let trust = FileTrustStore(
-  url: URL(fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"] ?? NSTemporaryDirectory())
-    .appendingPathComponent("v57").appendingPathComponent("Remote").appendingPathComponent("trusted-hosts.json"))
+let trust = WindowsIdentity.trustStore(scope: "hosts", file: "trusted-hosts.json", name: deviceName)
 let viewer = RemoteViewer(
   deviceName: deviceName, connection: connection, trust: trust, hostKey: address,
   maxDimension: value("--max-dimension").flatMap { Int($0) } ?? 2560, maxFPS: value("--fps").flatMap { Int($0) } ?? 60,

@@ -70,9 +70,7 @@ var configuration = RemoteHost.Configuration(
 configuration.agentToken = value("--token") ?? ProcessInfo.processInfo.environment["REMOTE_TOKEN"]
 configuration.hostTools = arguments.contains("--host-tools")
 /// The viewers let in before, in %APPDATA%\v57\Remote.
-let trust = FileTrustStore(
-  url: URL(fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"] ?? NSTemporaryDirectory())
-    .appendingPathComponent("v57").appendingPathComponent("Remote").appendingPathComponent("trusted-viewers.json"))
+let trust = WindowsIdentity.trustStore(scope: "viewers", file: "trusted-viewers.json", name: deviceName)
 let host = RemoteHost(
   configuration: configuration, trust: trust, injector: WindowsInputInjector(),
   makeSource: { [shared = shared.map { UInt(bitPattern: $0) }] in GDICaptureSource(window: shared.flatMap { HWND(bitPattern: $0) }) },

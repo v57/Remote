@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wincrypt.h>
+#include <bcrypt.h>
+#include <ncrypt.h>
 
 static const QUIC_API_TABLE *MsQuic;
 static HQUIC Registration;
@@ -397,6 +399,44 @@ const uint8_t *rw_identity_der(const void *certificate, size_t *length) {
 }
 
 void rw_identity_free(const void *certificate) { CertFreeCertificateContext((const CERT_CONTEXT *)certificate); }
+
+static int SHA256Of(const uint8_t *message, size_t length, uint8_t digest[32]) {
+  return BCRYPT_SUCCESS(
+    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (PUCHAR)message, (ULONG)length, digest, 32));
+}
+
+int32_t rw_identity_sign(
+  const void *certificate, const uint8_t *message, size_t messageLength, uint8_t *signature, size_t capacity,
+  size_t *length) {
+  uint8_t digest[32];
+  if (!SHA256Of(message, messageLength, digest)) return -1;
+  HCRYPTPROV_OR_NCRYPT_KEY_HANDLE key = 0;
+  DWORD spec = 0;
+  BOOL owned = FALSE;
+  if (!CryptAcquireCertificatePrivateKey(
+        (const CERT_CONTEXT *)certificate, CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG | CRYPT_ACQUIRE_SILENT_FLAG, NULL, &key,
+        &spec, &owned))
+    return -2;
+  DWORD written = 0;
+  SECURITY_STATUS status = NCryptSignHash(key, NULL, digest, 32, signature, (DWORD)capacity, &written, NCRYPT_SILENT_FLAG);
+  if (owned) NCryptFreeObject(key);
+  if (status != ERROR_SUCCESS) return (int32_t)status;
+  *length = written;
+  return 0;
+}
+
+int32_t rw_identity_verify(
+  const void *certificate, const uint8_t *message, size_t messageLength, const uint8_t *signature,
+  size_t signatureLength) {
+  uint8_t digest[32];
+  if (!SHA256Of(message, messageLength, digest)) return 0;
+  BCRYPT_KEY_HANDLE key = NULL;
+  const CERT_CONTEXT *cert = (const CERT_CONTEXT *)certificate;
+  if (!CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, &cert->pCertInfo->SubjectPublicKeyInfo, 0, NULL, &key)) return 0;
+  NTSTATUS status = BCryptVerifySignature(key, NULL, digest, 32, (PUCHAR)signature, (ULONG)signatureLength, 0);
+  BCryptDestroyKey(key);
+  return BCRYPT_SUCCESS(status) ? 1 : 0;
+}
 
 void rw_free(void *pointer) { free(pointer); }
 #endif

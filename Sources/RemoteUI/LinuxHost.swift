@@ -18,10 +18,9 @@ enum NativeRemote {
   }
 
   /// Hosts this device paired with, as a viewer.
-  static let knownHosts = FileTrustStore(url: LinuxIdentity.directory.appendingPathComponent("trusted-hosts.json"))
+  static let knownHosts = LinuxIdentity.trustStore(scope: "hosts", file: "trusted-hosts.json", name: Device.name)
   /// Viewers this device let in, as a host.
-  static let trustedViewers = FileTrustStore(
-    url: LinuxIdentity.directory.appendingPathComponent("trusted-viewers.json"))
+  static let trustedViewers = LinuxIdentity.trustStore(scope: "viewers", file: "trusted-viewers.json", name: Device.name)
 
   /// A viewer for `host`, connected.
   static func viewer(for host: DiscoveredHost, window: UInt32, maxDimension: Int) throws -> RemoteViewer {

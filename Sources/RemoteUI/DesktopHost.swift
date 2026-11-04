@@ -115,7 +115,7 @@ public final class HostController {
       host.onPairingRequest = { [weak self] request in
         Task { @MainActor in
           guard let self else { return }
-          if self.approvesEveryone { request.approve() } else { self.pendingRequest = request }
+          if self.approvesEveryone { request.approveOnce() } else { self.pendingRequest = request }
         }
       }
       host.onStateChange = { [weak self] state in

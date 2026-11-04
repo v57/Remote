@@ -84,5 +84,49 @@ uint8_t *rl_identity_der(const char *certificateFile, size_t *length) {
   return copy;
 }
 
+uint8_t *rl_identity_sign(const char *keyFile, const uint8_t *message, size_t messageLength, size_t *length) {
+  FILE *in = fopen(keyFile, "r");
+  if (!in) return NULL;
+  EVP_PKEY *key = PEM_read_PrivateKey(in, NULL, NULL, NULL);
+  fclose(in);
+  if (!key) return NULL;
+  uint8_t *signature = NULL;
+  EVP_MD_CTX *context = EVP_MD_CTX_new();
+  size_t size = 0;
+  if (context && EVP_DigestSignInit(context, NULL, EVP_sha256(), NULL, key) == 1
+    && EVP_DigestSign(context, NULL, &size, message, messageLength) == 1) {
+    signature = malloc(size);
+    if (EVP_DigestSign(context, signature, &size, message, messageLength) == 1) {
+      *length = size;
+    } else {
+      free(signature);
+      signature = NULL;
+    }
+  }
+  EVP_MD_CTX_free(context);
+  EVP_PKEY_free(key);
+  return signature;
+}
+
+int32_t rl_identity_verify(
+  const char *certificateFile, const uint8_t *message, size_t messageLength, const uint8_t *signature,
+  size_t signatureLength) {
+  FILE *in = fopen(certificateFile, "r");
+  if (!in) return 0;
+  X509 *cert = PEM_read_X509(in, NULL, NULL, NULL);
+  fclose(in);
+  if (!cert) return 0;
+  EVP_PKEY *key = X509_get_pubkey(cert);
+  int32_t valid = 0;
+  EVP_MD_CTX *context = EVP_MD_CTX_new();
+  if (key && context && EVP_DigestVerifyInit(context, NULL, EVP_sha256(), NULL, key) == 1) {
+    valid = EVP_DigestVerify(context, signature, signatureLength, message, messageLength) == 1;
+  }
+  EVP_MD_CTX_free(context);
+  EVP_PKEY_free(key);
+  X509_free(cert);
+  return valid;
+}
+
 void rl_free(void *pointer) { free(pointer); }
 #endif

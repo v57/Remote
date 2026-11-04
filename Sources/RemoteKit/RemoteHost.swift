@@ -42,9 +42,11 @@ public final class RemoteHost: @unchecked Sendable {
     public let deviceName: String
     public let fingerprint: String
     public let code: String
-    let decide: @Sendable (Grant?) -> Void
-    public func approve(_ grant: Grant = .fullControl) { decide(grant) }
-    public func deny() { decide(nil) }
+    let decide: @Sendable (Grant?, Bool) -> Void
+    public func approve(_ grant: Grant = .fullControl) { decide(grant, true) }
+    /// For this connection only: it asks again next time (a Debug run's auto-approval, which keeps no record).
+    public func approveOnce(_ grant: Grant = .fullControl) { decide(grant, false) }
+    public func deny() { decide(nil, false) }
   }
 
   public enum State: Sendable, Equatable {
@@ -538,10 +540,10 @@ public final class RemoteHost: @unchecked Sendable {
         viewerNonce: viewerNonce, hostNonce: nonce, viewer: peer.fingerprint, host: connection.localFingerprint)
       host.onStateChange?(.pairing(viewer: hello.deviceName, code: code))
       let request = PairingRequest(deviceName: hello.deviceName, fingerprint: peer.fingerprint, code: code) {
-        [weak self] grant in
+        [weak self] grant, remember in
         guard let self else { return }
         if let grant {
-          self.approve(remember: true, grant: grant)
+          self.approve(remember: remember, grant: grant)
         } else {
           self.send(.pairing(.denied))
           self.close()

@@ -2,6 +2,7 @@
 import CRemoteWindows
 import Foundation
 import RemoteCore
+import RemoteKit
 
 /// This device's long-lived identity on Windows: a self-signed P-256 certificate with its key in the user's store
 /// (CurrentUser\My, found by its friendly name), as `DeviceIdentity` keeps one in the keychain on Apple platforms.
@@ -30,6 +31,16 @@ public final class WindowsIdentity: @unchecked Sendable {
     return WindowsIdentity(certificate: found, name: name)
   }
 
+  /// Approvals signed with this identity's key, in %APPDATA%\\v57\\Remote. Nothing counts without the key.
+  public static func trustStore(scope: String, file: String, name: String) -> any TrustStore {
+    guard let identity = try? loadOrCreate(name: name) else { return MemoryTrustStore() }
+    let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"] ?? NSTemporaryDirectory())
+      .appendingPathComponent("v57").appendingPathComponent("Remote")
+    return SignedTrustStore(
+      scope: scope, signer: IdentityTrustSigner(identity: identity),
+      records: FileTrustRecords(url: directory.appendingPathComponent(file)))
+  }
+
   private static func find(_ label: String) -> UnsafeRawPointer? {
     label.withCString(encodedAs: UTF16.self) { rw_identity_find($0) }
   }
@@ -51,6 +62,32 @@ public final class WindowsIdentity: @unchecked Sendable {
     process.waitUntilExit()
     guard process.terminationStatus == 0 else {
       throw WindowsError.identity("New-SelfSignedCertificate exited with \(process.terminationStatus)")
+    }
+  }
+}
+
+/// Signs with the identity's key in the user's store. It can't be exported, but a process of this user can ask the
+/// store to sign with it, since Windows ties it to the user and not to a program.
+struct IdentityTrustSigner: TrustSigner, @unchecked Sendable {
+  let identity: WindowsIdentity
+
+  func sign(_ message: Data) -> Data? {
+    var signature = [UInt8](repeating: 0, count: 128)
+    var length = 0
+    let status = message.withUnsafeBytes {
+      rw_identity_sign(
+        identity.certificate, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &signature, signature.count, &length)
+    }
+    return status == 0 ? Data(signature.prefix(length)) : nil
+  }
+
+  func isValid(_ signature: Data, of message: Data) -> Bool {
+    message.withUnsafeBytes { message in
+      signature.withUnsafeBytes { signature in
+        rw_identity_verify(
+          identity.certificate, message.bindMemory(to: UInt8.self).baseAddress, message.count,
+          signature.bindMemory(to: UInt8.self).baseAddress, signature.count) == 1
+      }
     }
   }
 }

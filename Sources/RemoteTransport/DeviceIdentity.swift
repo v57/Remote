@@ -5,6 +5,11 @@ import Security
 
 /// This device's long-lived TLS identity: a P-256 key in the keychain and a self-signed certificate for it.
 /// Peers recognize each other by the certificate's SHA-256 fingerprint, approved once by the user.
+///
+/// Whoever holds the key can pose as this device, so it can't be read out: in a build with a keychain of its own (a
+/// team-signed app) the key is made inside the Secure Enclave where there is one, and no other app can reach it. A
+/// build without one (`swift test`, remote-cli, a Debug Mac app) keeps a software key marked not extractable in the
+/// login keychain, which asks before another program may use it.
 public struct DeviceIdentity: @unchecked Sendable {
   public let identity: SecIdentity
   public let certificate: SecCertificate
@@ -19,12 +24,54 @@ public struct DeviceIdentity: @unchecked Sendable {
     return try create(label: label, name: name)
   }
 
+  /// The app's own keychain group (its application identifier), so the key stays out of a group it shares with the
+  /// other apps. Nil when this build can't use that keychain.
+  static let ownGroup: String? = {
+    #if os(macOS)
+    guard let task = SecTaskCreateFromSelf(nil) else { return nil }
+    return SecTaskCopyValueForEntitlement(task, "com.apple.application-identifier" as CFString, nil) as? String
+    #else
+    // iOS names no group of its own: the default one, which starts with the team, gives the prefix.
+    let probe: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "dev.v57.remote.probe",
+      kSecAttrAccount as String: "probe", kSecAttrAccessible as String: kSecAttrAccessibleAlwaysThisDeviceOnly,
+      kSecReturnAttributes as String: true,
+    ]
+    var item: CFTypeRef?
+    let status = SecItemAdd(probe as CFDictionary, &item)
+    SecItemDelete(
+      [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "dev.v57.remote.probe"] as CFDictionary)
+    guard status == errSecSuccess, let group = (item as? [String: Any])?[kSecAttrAccessGroup as String] as? String,
+      let dot = group.firstIndex(of: "."), let bundle = Bundle.main.bundleIdentifier
+    else { return nil }
+    return "\(group[..<dot]).\(bundle)"
+    #endif
+  }()
+
+  /// Whether this build keeps its identity in the data-protection keychain; each build uses one keychain only, so a
+  /// signed app never reaches for what a Debug build left in the login keychain.
+  private static var usesOwnKeychain: Bool {
+    #if os(macOS)
+    ownGroup != nil
+    #else
+    true
+    #endif
+  }
+
+  /// What every keychain call of this build adds to its query.
+  private static var keychain: [String: Any] {
+    guard usesOwnKeychain else { return [:] }
+    var query: [String: Any] = [kSecUseDataProtectionKeychain as String: true]
+    if let ownGroup { query[kSecAttrAccessGroup as String] = ownGroup }
+    return query
+  }
+
   public static func load(label: String) throws -> DeviceIdentity? {
-    let query: [String: Any] = [
+    let query = keychain.merging([
       kSecClass as String: kSecClassCertificate,
       kSecAttrLabel as String: label,
       kSecReturnRef as String: true,
-    ]
+    ]) { _, new in new }
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
     if status == errSecItemNotFound { return nil }
@@ -39,15 +86,17 @@ public struct DeviceIdentity: @unchecked Sendable {
   /// The identity pairing `certificate` with its private key in the keychain.
   static func identity(for certificate: SecCertificate) -> SecIdentity? {
     #if os(macOS)
-    var identity: SecIdentity?
-    guard SecIdentityCreateWithCertificate(nil, certificate, &identity) == errSecSuccess else { return nil }
-    return identity
-    #else
-    let query: [String: Any] = [
+    if !usesOwnKeychain {
+      var identity: SecIdentity?
+      guard SecIdentityCreateWithCertificate(nil, certificate, &identity) == errSecSuccess else { return nil }
+      return identity
+    }
+    #endif
+    let query = keychain.merging([
       kSecClass as String: kSecClassIdentity,
       kSecMatchLimit as String: kSecMatchLimitAll,
       kSecReturnRef as String: true,
-    ]
+    ]) { _, new in new }
     var items: CFTypeRef?
     guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
       let identities = items as? [SecIdentity]
@@ -58,46 +107,81 @@ public struct DeviceIdentity: @unchecked Sendable {
       return SecIdentityCopyCertificate(identity, &cert) == errSecSuccess
         && cert.map { SecCertificateCopyData($0) as Data } == wanted
     }
-    #endif
   }
 
   public static func create(label: String, name: String) throws -> DeviceIdentity {
-    let attributes: [String: Any] = [
-      kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-      kSecAttrKeySizeInBits as String: 256,
-      kSecAttrLabel as String: label,
-      kSecPrivateKeyAttrs as String: [
-        kSecAttrIsPermanent as String: true,
-        kSecAttrApplicationTag as String: Data(label.utf8),
-      ],
-    ]
-    var error: Unmanaged<CFError>?
-    guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
-      throw error!.takeRetainedValue() as Error
-    }
+    let key = try enclaveKey(label: label) ?? softwareKey(label: label)
     let cert = try SelfSignedCertificate.make(key: key, commonName: name)
-    let add: [String: Any] = [
+    let add = keychain.merging([
       kSecClass as String: kSecClassCertificate,
       kSecValueRef as String: cert,
       kSecAttrLabel as String: label,
-    ]
+    ]) { _, new in new }
     let status = SecItemAdd(add as CFDictionary, nil)
     guard status == errSecSuccess || status == errSecDuplicateItem else { throw IdentityError.keychain(status) }
     #if os(macOS)
-    // The login keychain labels a new certificate with its common name whatever the label says, so `load` never
-    // found it and every launch made a new identity; the label is set again afterwards.
-    SecItemUpdate(
-      [kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary,
-      [kSecAttrLabel as String: label] as CFDictionary)
+    if !usesOwnKeychain {
+      // The login keychain labels a new certificate with its common name whatever the label says, so `load` never
+      // found it and every launch made a new identity; the label is set again afterwards.
+      SecItemUpdate(
+        [kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary,
+        [kSecAttrLabel as String: label] as CFDictionary)
+    }
     #endif
     guard let identity = identity(for: cert) else { throw IdentityError.keychain(errSecItemNotFound) }
     return DeviceIdentity(identity: identity, certificate: cert, fingerprint: fingerprint(of: cert), label: label)
   }
 
+  /// A key made inside the Secure Enclave, in a build whose keychain can keep one: nil when it can't (no enclave, the
+  /// simulator, no keychain of its own), and the software key takes over. The host has to answer with the screen
+  /// locked, so it works whenever the device has been unlocked once since it started.
+  private static func enclaveKey(label: String) -> SecKey? {
+    guard usesOwnKeychain, SecureEnclave.isAvailable,
+      let access = SecAccessControlCreateWithFlags(
+        nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil)
+    else { return nil }
+    var attributes = keyAttributes(label: label)
+    attributes[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave
+    var privateKey = attributes[kSecPrivateKeyAttrs as String] as! [String: Any]
+    privateKey[kSecAttrAccessControl as String] = access
+    attributes[kSecPrivateKeyAttrs as String] = privateKey
+    var error: Unmanaged<CFError>?
+    let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error)
+    transportLog(key != nil ? "a new identity in the Secure Enclave" : "no Secure Enclave key: \(error!.takeRetainedValue())")
+    return key
+  }
+
+  private static func softwareKey(label: String) throws -> SecKey {
+    var attributes = keyAttributes(label: label)
+    var privateKey = attributes[kSecPrivateKeyAttrs as String] as! [String: Any]
+    privateKey[kSecAttrIsExtractable as String] = false
+    attributes[kSecPrivateKeyAttrs as String] = privateKey
+    var error: Unmanaged<CFError>?
+    guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+      throw error!.takeRetainedValue() as Error
+    }
+    return key
+  }
+
+  private static func keyAttributes(label: String) -> [String: Any] {
+    var privateKey: [String: Any] = [
+      kSecAttrIsPermanent as String: true,
+      kSecAttrApplicationTag as String: Data(label.utf8),
+    ]
+    if let group = keychain[kSecAttrAccessGroup as String] { privateKey[kSecAttrAccessGroup as String] = group }
+    return keychain.merging([
+      kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+      kSecAttrKeySizeInBits as String: 256,
+      kSecAttrLabel as String: label,
+      kSecPrivateKeyAttrs as String: privateKey,
+    ]) { _, new in new }
+  }
+
   /// Removes the key and certificate (tests, or resetting this device).
   public static func delete(label: String) {
     for itemClass in [kSecClassKey, kSecClassCertificate] {
-      SecItemDelete([kSecClass as String: itemClass, kSecAttrLabel as String: label] as CFDictionary)
+      SecItemDelete(
+        keychain.merging([kSecClass as String: itemClass, kSecAttrLabel as String: label]) { _, new in new } as CFDictionary)
     }
   }
 

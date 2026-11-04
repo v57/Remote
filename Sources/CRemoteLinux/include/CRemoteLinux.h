@@ -57,6 +57,12 @@ void rl_conn_close(RLConn *connection);
 int32_t rl_identity_create(const char *certificateFile, const char *keyFile, const char *commonName);
 /// The certificate's DER bytes, to free with `rl_free`; NULL if the file isn't a certificate.
 uint8_t *rl_identity_der(const char *certificateFile, size_t *length);
+/// Signs `message` (ECDSA over SHA-256) with the key in `keyFile`. The signature is to free with `rl_free`; NULL on failure.
+uint8_t *rl_identity_sign(const char *keyFile, const uint8_t *message, size_t messageLength, size_t *length);
+/// 1 if `signature` is the certificate's key signing `message`, else 0.
+int32_t rl_identity_verify(
+  const char *certificateFile, const uint8_t *message, size_t messageLength, const uint8_t *signature,
+  size_t signatureLength);
 
 // MARK: H.264 (x264)
 

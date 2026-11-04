@@ -70,7 +70,7 @@ var configuration = RemoteHost.Configuration(
 configuration.agentToken = value("--token") ?? ProcessInfo.processInfo.environment["REMOTE_TOKEN"]
 configuration.hostTools = arguments.contains("--host-tools")
 /// The viewers let in before, beside the identity in ~/.local/share/v57/Remote.
-let trust = FileTrustStore(url: LinuxIdentity.directory.appendingPathComponent("trusted-viewers.json"))
+let trust = LinuxIdentity.trustStore(scope: "viewers", file: "trusted-viewers.json", name: deviceName)
 let host = RemoteHost(
   configuration: configuration, trust: trust, injector: X11InputInjector(),
   makeSource: { [shared] in X11CaptureSource(window: shared) },

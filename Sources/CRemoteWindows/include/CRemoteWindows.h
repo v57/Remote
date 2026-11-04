@@ -58,6 +58,15 @@ const void *rw_identity_find(const wchar_t *friendlyName);
 /// The certificate's DER bytes (valid while the context lives).
 const uint8_t *rw_identity_der(const void *certificate, size_t *length);
 void rw_identity_free(const void *certificate);
+/// Signs `message` (ECDSA over SHA-256) with the certificate's private key: the signature goes into `signature`, of
+/// room `capacity`. Returns 0 on success.
+int32_t rw_identity_sign(
+  const void *certificate, const uint8_t *message, size_t messageLength, uint8_t *signature, size_t capacity,
+  size_t *length);
+/// 1 if `signature` is the certificate's key signing `message`, else 0.
+int32_t rw_identity_verify(
+  const void *certificate, const uint8_t *message, size_t messageLength, const uint8_t *signature,
+  size_t signatureLength);
 
 // MARK: H.264 (Media Foundation's encoder MFT)
 

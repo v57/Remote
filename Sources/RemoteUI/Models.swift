@@ -30,7 +30,25 @@ enum Device {
   }
 
   #if canImport(Security)
-  static func identity() throws -> DeviceIdentity { try DeviceIdentity.loadOrCreate(name: name) }
+  static func identity() throws -> DeviceIdentity {
+    #if DEBUG
+    // For trying a signed build's keychain: `-RemoteIdentityLabel` keeps the real identity out of it, and
+    // `-RemoteResetIdentity YES` removes that one and quits.
+    if let label = UserDefaults.standard.string(forKey: "RemoteIdentityLabel") {
+      if UserDefaults.standard.bool(forKey: "RemoteResetIdentity") {
+        DeviceIdentity.delete(label: label)
+        exit(0)
+      }
+      return try DeviceIdentity.loadOrCreate(label: label, name: name)
+    }
+    #endif
+    return try DeviceIdentity.loadOrCreate(name: name)
+  }
+
+  /// Hosts this device verified and viewers it let in, signed with this device's key in the vault. Where the vault
+  /// can't open, for this run only: nobody gets in on the strength of something this device can't check.
+  static let knownHosts: any TrustStore = VaultTrustRecords.store(scope: "hosts") ?? MemoryTrustStore()
+  static let trustedViewers: any TrustStore = VaultTrustRecords.store(scope: "viewers") ?? MemoryTrustStore()
 
   /// The user's devices in the vault: another of them comes in with no code. Published the first time it's asked for.
   static let keys: VaultDeviceKeys? = {
@@ -159,7 +177,7 @@ public final class ViewerSession: Identifiable {
       let identity = try Device.identity()
       let connection = QUICTransport.connect(to: host.endpoint, identity: identity)
       let viewer = RemoteViewer(
-        deviceName: Device.name, connection: connection, trust: DefaultsTrustStore(key: "knownHosts"),
+        deviceName: Device.name, connection: connection, trust: Device.knownHosts,
         hostKey: host.id, maxDimension: Self.maxDimension, window: window)
       #endif
       let presenter = presenter
@@ -316,7 +334,7 @@ public final class HostController {
   private var listener: QUICListener?
   /// Keeps App Nap from throttling capture and encoding while the window is in the background.
   private var activity: NSObjectProtocol?
-  private let trust = DefaultsTrustStore(key: "trustedViewers")
+  private let trust = Device.trustedViewers
 
   public init() {
     reloadTrusted()
@@ -400,7 +418,7 @@ public final class HostController {
       host.onPairingRequest = { [weak self] request in
         Task { @MainActor in
           guard let self else { return }
-          if self.approvesEveryone { request.approve() } else { self.pendingRequest = request }
+          if self.approvesEveryone { request.approveOnce() } else { self.pendingRequest = request }
         }
       }
       host.onStateChange = { [weak self] state in

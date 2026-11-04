@@ -623,3 +623,104 @@ final class Flag: @unchecked Sendable {
     set { lock.withLock { stored = newValue } }
   }
 }
+
+
+/// A software signer, as the vault's key is to `SignedTrustStore` on a device without an enclave.
+struct TestSigner: TrustSigner {
+  let key = P256.Signing.PrivateKey()
+  func sign(_ message: Data) -> Data? { try? key.signature(for: message).rawRepresentation }
+  func isValid(_ signature: Data, of message: Data) -> Bool {
+    guard let signature = try? P256.Signing.ECDSASignature(rawRepresentation: signature) else { return false }
+    return key.publicKey.isValidSignature(signature, for: message)
+  }
+}
+
+/// A process of the user writes to the records (defaults, a JSON file, the vault's store); what it writes must not let
+/// anyone in (Ideas/Security/design.md, R4).
+@Suite struct SignedTrustTests {
+  func file() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("trust-test-\(UUID().uuidString).json")
+  }
+
+  @Test func whatThisDeviceSignedCountsAndComesBack() throws {
+    let url = file()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let signer = TestSigner()
+    let store = SignedTrustStore(scope: "viewers", signer: signer, records: FileTrustRecords(url: url))
+    store.trust("abc", name: "iPad", grant: .viewOnly)
+    #expect(store.entry("abc")?.grant == .viewOnly)
+    let again = SignedTrustStore(scope: "viewers", signer: signer, records: FileTrustRecords(url: url))
+    #expect(again.entry("abc")?.name == "iPad")
+    again.revoke("abc")
+    #expect(!again.isTrusted("abc"))
+  }
+
+  @Test func aForgedEntryInTheFileGrantsNothing() throws {
+    let url = file()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let forged = [
+      SignedTrustRecord(entry: TrustEntry(fingerprint: "attacker", name: "My iPad"), signature: Data()),
+      SignedTrustRecord(
+        entry: TrustEntry(fingerprint: "attacker2", name: "My iPad"),
+        signature: TestSigner().sign(Data("anything".utf8))!),
+    ]
+    try JSONEncoder().encode(forged).write(to: url)
+    let store = SignedTrustStore(scope: "viewers", signer: TestSigner(), records: FileTrustRecords(url: url))
+    #expect(store.entries.isEmpty)
+  }
+
+  @Test func anEditToASignedEntryVoidsIt() throws {
+    let records = FileTrustRecords(url: file())
+    let signer = TestSigner()
+    let store = SignedTrustStore(scope: "viewers", signer: signer, records: records)
+    store.trust("abc", name: "iPad", grant: .viewOnly)
+    var record = try #require(records.all.first)
+    // View only made full control, with the signature kept.
+    record.entry.grant = .fullControl
+    records.put(record)
+    #expect(store.entries.isEmpty)
+    // The signature moved to another viewer.
+    store.trust("abc", name: "iPad", grant: .viewOnly)
+    record = try #require(records.all.first)
+    record.entry.fingerprint = "attacker"
+    records.put(record)
+    #expect(store.entry("attacker") == nil)
+  }
+
+  @Test func anEntryFromOneScopeDoesntPassInAnother() throws {
+    let records = FileTrustRecords(url: file())
+    let signer = TestSigner()
+    SignedTrustStore(scope: "hosts", signer: signer, records: records).trust("abc", name: "Mac")
+    let viewers = SignedTrustStore(scope: "viewers", signer: signer, records: records)
+    #expect(!viewers.isTrusted("abc"))
+  }
+
+  @Test func aDeviceThatCantSignRemembersNothing() throws {
+    struct Broken: TrustSigner {
+      func sign(_ message: Data) -> Data? { nil }
+      func isValid(_ signature: Data, of message: Data) -> Bool { false }
+    }
+    let records = FileTrustRecords(url: file())
+    let store = SignedTrustStore(scope: "viewers", signer: Broken(), records: records)
+    store.trust("abc", name: "iPad")
+    #expect(records.all.isEmpty)
+    #expect(!store.isTrusted("abc"))
+  }
+
+  @Test func aForgedApprovalStillGetsACode() async throws {
+    let url = file()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let records = FileTrustRecords(url: url)
+    records.put(SignedTrustRecord(entry: TrustEntry(fingerprint: "loopback-viewer", name: "Fake"), signature: Data()))
+    let trust = SignedTrustStore(scope: "viewers", signer: TestSigner(), records: records)
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test Mac", fps: 60), trust: trust, injector: RecordingInjector(),
+      makeSource: { SyntheticSource(width: 640, height: 360) })
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let fake = FakeViewer(viewerSide)
+    host.accept(hostSide)
+    fake.say(.hello(Hello(role: .viewer, deviceName: "Fake", codecs: [.h264], streamID: 1)))
+    #expect(await waitUntil { fake.messages.contains { if case .pairing(.commit) = $0 { true } else { false } } })
+    #expect(!fake.messages.contains { if case .pairing(.approved) = $0 { true } else { false } })
+  }
+}

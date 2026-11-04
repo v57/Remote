@@ -9,11 +9,14 @@ import VaultKit
 public final class VaultDeviceKeys: DeviceKeys, @unchecked Sendable {
   private let store: VaultStore
 
-  /// Nil when the vault's store can't open here.
-  public init?(store: VaultStore? = VaultStore.shared) {
-    guard let store else { return nil }
+  /// Nil when this build has no access to the vault: without the team's keychain (a Debug Mac app) the vault's keys are
+  /// out of reach, and asking for them would have the login keychain prompt.
+  public init?() {
+    guard VaultKeychain.isShared, let store = VaultStore.shared else { return nil }
     self.store = store
   }
+
+  init(store: VaultStore) { self.store = store }
 
   public func sign(_ message: Data) -> DeviceProof? {
     guard let key = try? VaultIdentity.key(), let signature = try? key.signature(for: message) else { return nil }
@@ -38,4 +41,149 @@ public final class VaultDeviceKeys: DeviceKeys, @unchecked Sendable {
 
   /// Puts this device's key where the user's other devices find it (it writes only when something changed).
   @MainActor public func publish() { try? store.publishDeviceKey() }
+}
+
+/// One entry this device signed, as a vault record: its id names the device, so each device keeps its own list and
+/// another's, which syncs along with the rest of the vault, never replaces it.
+struct VaultRemoteTrust: VaultRecord {
+  static let kind = "remote-trust"
+
+  var id: String
+  var scope: String
+  var device: String
+  /// `SignedTrustRecord` as JSON.
+  var record: String
+
+  init(id: String, scope: String, device: String, record: String) {
+    self.id = id
+    self.scope = scope
+    self.device = device
+    self.record = record
+  }
+
+  init(id: String, values: [String: JSONValue]) {
+    self.id = id
+    scope = values["scope"]?.stringValue ?? ""
+    device = values["device"]?.stringValue ?? ""
+    record = values["record"]?.stringValue ?? ""
+  }
+
+  var values: [String: JSONValue] { ["scope": .string(scope), "device": .string(device), "record": .string(record)] }
+}
+
+/// Approvals in the vault, for `SignedTrustStore`: this device's key signs them, so nothing written to the store or
+/// its folder counts.
+public final class VaultTrustRecords: TrustRecords, @unchecked Sendable {
+  private let store: VaultStore
+  private let scope: String
+  private let device: String
+
+  init(store: VaultStore, scope: String, device: String) {
+    self.store = store
+    self.scope = scope
+    self.device = device
+  }
+
+  /// A store of approvals signed with this device's key: in the vault, or in a file of this app's in a build without
+  /// the team's keychain (a Debug Mac app), which can't reach the vault's keys. Nil when there's no key to sign with.
+  public static func store(scope: String) -> (any TrustStore)? {
+    guard let signer = DeviceTrustSigner.shared else {
+      remoteLog("trust", "no signing key: approvals last for this run")
+      return nil
+    }
+    if VaultKeychain.isShared, let store = VaultStore.shared {
+      return SignedTrustStore(
+        scope: scope, signer: signer, records: VaultTrustRecords(store: store, scope: scope, device: signer.device))
+    }
+    let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("dev.v57.remote")
+    let records = FileTrustRecords(url: folder.appendingPathComponent("trusted-\(scope).json"))
+    return SignedTrustStore(scope: scope, signer: signer, records: records)
+  }
+
+  public var all: [SignedTrustRecord] {
+    ((try? store.records(VaultRemoteTrust.self)) ?? []).compactMap { record in
+      guard record.scope == scope, record.device == device else { return nil }
+      return try? JSONDecoder().decode(SignedTrustRecord.self, from: Data(record.record.utf8))
+    }
+  }
+
+  public func put(_ record: SignedTrustRecord) {
+    guard let json = try? JSONEncoder().encode(record) else { return }
+    do {
+      try store.save(
+        VaultRemoteTrust(
+          id: id(record.entry.fingerprint), scope: scope, device: device, record: String(decoding: json, as: UTF8.self)))
+    } catch {
+      remoteLog("trust", "couldn't keep \(record.entry.name) in the vault: \(error)")
+    }
+  }
+
+  public func remove(fingerprint: String) { try? store.delete(id: id(fingerprint)) }
+
+  private func id(_ fingerprint: String) -> String { "remote-trust.\(scope).\(device).\(fingerprint)" }
+}
+
+/// Signs approvals with this device's key from the vault: the Secure Enclave's, which no other process can use outside
+/// the team's apps. Where it has no enclave key to use (the simulator, an Intel Mac, a build without the team's
+/// keychain, like a Debug Mac app, whose login keychain asks before another program may read it), a key kept in the
+/// keychain for this device. A signed build whose enclave fails signs nothing, rather than falling back to a weaker key.
+public struct DeviceTrustSigner: TrustSigner {
+  private enum Key: @unchecked Sendable {
+    case enclave(SecureEnclave.P256.Signing.PrivateKey)
+    case software(P256.Signing.PrivateKey)
+  }
+
+  private let key: Key
+  /// This key, to tell this device's records from others'.
+  public let device: String
+
+  /// Nil when the key can't be read or made.
+  public static let shared: DeviceTrustSigner? = {
+    do {
+      if SecureEnclave.isAvailable, VaultKeychain.isShared {
+        return DeviceTrustSigner(key: .enclave(try VaultIdentity.key()))
+      }
+      return DeviceTrustSigner(key: .software(try softwareKey()))
+    } catch {
+      remoteLog("trust", "no key to sign approvals with: \(error)")
+      return nil
+    }
+  }()
+
+  private init(key: Key) {
+    self.key = key
+    let publicKey =
+      switch key {
+      case .enclave(let key): key.publicKey.rawRepresentation
+      case .software(let key): key.publicKey.rawRepresentation
+      }
+    device = SHA256.hash(data: publicKey).prefix(8).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func softwareKey() throws -> P256.Signing.PrivateKey {
+    let keychain = VaultKeychain(service: "dev.v57.remote.trust")
+    if let raw = try keychain.read("signing-key", options: .thisDevice) {
+      return try P256.Signing.PrivateKey(rawRepresentation: raw)
+    }
+    let key = P256.Signing.PrivateKey()
+    try keychain.addNew(
+      key.rawRepresentation, account: "signing-key", options: .init(synchronizable: false, label: "Remote approvals"))
+    return key
+  }
+
+  public func sign(_ message: Data) -> Data? {
+    switch key {
+    case .enclave(let key): try? key.signature(for: message).rawRepresentation
+    case .software(let key): try? key.signature(for: message).rawRepresentation
+    }
+  }
+
+  public func isValid(_ signature: Data, of message: Data) -> Bool {
+    guard let signature = try? P256.Signing.ECDSASignature(rawRepresentation: signature) else { return false }
+    return switch key {
+    case .enclave(let key): key.publicKey.isValidSignature(signature, for: message)
+    case .software(let key): key.publicKey.isValidSignature(signature, for: message)
+    }
+  }
 }

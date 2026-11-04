@@ -71,6 +71,7 @@ targets += [
     linkerSettings: [
       .linkedLibrary("mfplat"), .linkedLibrary("mfuuid"), .linkedLibrary("mf"), .linkedLibrary("ole32"),
       .linkedLibrary("user32"), .linkedLibrary("gdi32"), .linkedLibrary("crypt32"), .linkedLibrary("dwmapi"),
+      .linkedLibrary("bcrypt"), .linkedLibrary("ncrypt"),
       .linkedLibrary("strmiids"),
     ]),
   .target(name: "RemoteWindows", dependencies: ["RemoteKit", "CRemoteWindows"], swiftSettings: library),

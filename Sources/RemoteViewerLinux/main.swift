@@ -41,7 +41,7 @@ do { connection = try LinuxQUIC.connect(host: hostName, port: port, identity: id
 }
 
 /// The hosts paired with before, beside the identity in ~/.local/share/v57/Remote.
-let trust = FileTrustStore(url: LinuxIdentity.directory.appendingPathComponent("trusted-hosts.json"))
+let trust = LinuxIdentity.trustStore(scope: "hosts", file: "trusted-hosts.json", name: deviceName)
 let viewer = RemoteViewer(
   deviceName: deviceName, connection: connection, trust: trust, hostKey: address,
   maxDimension: value("--max-dimension").flatMap { Int($0) } ?? 2560, maxFPS: value("--fps").flatMap { Int($0) } ?? 60,

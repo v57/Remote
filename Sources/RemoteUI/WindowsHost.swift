@@ -23,9 +23,9 @@ enum NativeRemote {
     fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"] ?? NSTemporaryDirectory()
   ).appendingPathComponent("v57").appendingPathComponent("Remote")
   /// Hosts this device paired with, as a viewer.
-  static let knownHosts = FileTrustStore(url: directory.appendingPathComponent("trusted-hosts.json"))
+  static let knownHosts = WindowsIdentity.trustStore(scope: "hosts", file: "trusted-hosts.json", name: Device.name)
   /// Viewers this device let in, as a host.
-  static let trustedViewers = FileTrustStore(url: directory.appendingPathComponent("trusted-viewers.json"))
+  static let trustedViewers = WindowsIdentity.trustStore(scope: "viewers", file: "trusted-viewers.json", name: Device.name)
 
   /// A viewer for `host`, connected.
   static func viewer(for host: DiscoveredHost, window: UInt32, maxDimension: Int) throws -> RemoteViewer {
