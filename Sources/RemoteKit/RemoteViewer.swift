@@ -105,6 +105,10 @@ public final class RemoteViewer: @unchecked Sendable {
   /// The mode the host puts this session's input in, from hosts that let viewers choose (a Mac sharing windows):
   /// when the stream starts and after `setInputMode`.
   public var onInputMode: (@Sendable (InputMode) -> Void)?
+  /// What the host says this viewer may do, when it approves it and when the user there changes it. The host enforces
+  /// it; here it's for showing, and for not sending what would be dropped.
+  public var onGrant: (@Sendable (Grant) -> Void)?
+  public var grant: Grant { lock.withLock { currentGrant } }
   /// A job's output files arriving in pieces, and its result (`runJob`).
   public var onJobData: (@Sendable (JobData) -> Void)?
   public var onJobResult: (@Sendable (JobResult) -> Void)?
@@ -117,6 +121,7 @@ public final class RemoteViewer: @unchecked Sendable {
   private var settings = StreamSettings.automatic
   private var viewport = NormalizedRect.full
   private var inputMode: InputMode?
+  private var currentGrant = Grant.nothing
 
   /// `window` asks for that window from a host that lets viewers choose (0: what it shares). `hostKey` names the
   /// endpoint or device the connection was made to, which `trust` pins to the certificate that answers.
@@ -206,7 +211,7 @@ public final class RemoteViewer: @unchecked Sendable {
   }
 
   public func send(_ event: InputEvent) {
-    guard case .streaming = lock.withLock({ state }) else { return }
+    guard case .streaming = lock.withLock({ state }), grant.input else { return }
     sendMessage(.input(event))
   }
 
@@ -402,8 +407,16 @@ public final class RemoteViewer: @unchecked Sendable {
       remoteLog("viewer", "the host is one of this user's devices")
       trust.pin(host: host.fingerprint, name: host.name, at: hostKey)
       verified()
-    case .pairing(.approved(let proof)):
-      lock.withLock { hostApproved = true }
+    case .pairing(.grantChanged(let new)):
+      guard lock.withLock({ hostVerified && hostApproved }) else { return }
+      lock.withLock { currentGrant = new }
+      onGrant?(new)
+    case .pairing(.approved(let new, let proof)):
+      lock.withLock {
+        hostApproved = true
+        currentGrant = new
+      }
+      onGrant?(new)
       if lock.withLock({ hostVerified }) {
         startSession()
       } else if provesToken(proof) {

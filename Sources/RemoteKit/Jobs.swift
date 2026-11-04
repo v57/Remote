@@ -6,6 +6,8 @@ import RemoteInspect
 protocol JobSession: AnyObject, Sendable {
   /// The capture source the viewer sees now.
   var jobSource: (any CaptureSource)? { get }
+  /// What the viewer may do now: it can change while a job runs.
+  var jobGrant: Grant { get }
   /// Posts input as the viewer's own would go (the injector, or the demo pattern itself).
   func jobInject(_ event: InputEvent)
   func jobSend(_ message: ControlMessage)
@@ -179,6 +181,7 @@ final class JobRunner: @unchecked Sendable {
       return try await capture(options, session: session, source: source)
 
     case .resize(let w, let h):
+      try Self.require(session.jobGrant.input, "this device may not control \(source.name)")
       guard let g = source.geometry else { throw Failed("no window size yet") }
       let width = w.points(extent: g.width, scale: g.pixelScale)
       let height = h.points(extent: g.height, scale: g.pixelScale)
@@ -190,11 +193,17 @@ final class JobRunner: @unchecked Sendable {
       return (["ok resize \(fmt(width))x\(fmt(height)) pt"], [])
 
     case .launch, .quit, .logs, .clipboard:
+      let grant = session.jobGrant
+      try Self.require(grant.jobs && grant.input, "this device may not use host tools here")
       guard host.configuration.hostTools else {
         throw Failed("this host doesn't allow host tools (launch, quit, logs, clipboard); start it with them on")
       }
       return ([try await HostTools.run(job)], [])
     }
+  }
+
+  private static func require(_ allowed: Bool, _ reason: String) throws {
+    if !allowed { throw Failed(reason) }
   }
 
   // MARK: Positions
@@ -231,6 +240,7 @@ final class JobRunner: @unchecked Sendable {
   private func post(_ action: InputAction, session: any JobSession, source: any CaptureSource) async throws -> (
     String, UInt64
   ) {
+    try Self.require(session.jobGrant.input, "this device may not control \(source.name)")
     let space = try self.space(source, elements: Self.needsElements(action))
     func fraction(_ p: PointSpec) throws -> (Float, Float, String) {
       let r = try p.resolve(in: space)

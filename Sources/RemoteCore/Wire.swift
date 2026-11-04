@@ -19,7 +19,7 @@ public struct Hello: Sendable, Equatable {
   /// 3: stream ids (several streams per viewer), viewer stream settings, viewports, window lists and choices.
   /// 4: jobs (the agent tools: exact stills, frame sheets, elements, Ideas/Remote Agents.md) and agent tokens.
   /// 5: pairing v2 (Ideas/Security/design.md): viewers verify the host, a code from committed nonces or device keys
-  /// from a shared vault, and the agent token never leaves as itself.
+  /// from a shared vault, the agent token never leaves as itself, and approvals carry a `Grant`.
   public static let protocolVersion: UInt16 = 5
 
   public var version: UInt16
@@ -146,10 +146,54 @@ public enum PairingState: Sendable, Equatable {
   case hostProof(DeviceProof)
   /// The host lets this viewer in. `tokenProof`: the host proves it knows the agent token too
   /// (`AgentToken.hostProof`), which is as good as the code for a viewer that sent one; empty otherwise.
-  case approved(tokenProof: Data)
+  case approved(grant: Grant, tokenProof: Data)
   case denied
   /// Viewer → host: this viewer believes it reached the right host (`Hello.needsCode`), so the stream can start.
   case viewerConfirmed
+  /// Host → viewer: the user changed what this viewer may do, during the session.
+  case grantChanged(Grant)
+}
+
+/// What a viewer may do on a host. The host decides and enforces it for every message (`allows`); the viewer only
+/// hears it, to show it.
+public struct Grant: Sendable, Hashable, Codable {
+  /// See the picture and have a say over the stream (its size, viewport, window).
+  public var view: Bool
+  /// Send input, and choose how it goes in.
+  public var input: Bool
+  /// Run jobs (the agent tools). A job's own input takes `input` too, and host tools both.
+  public var jobs: Bool
+  /// Works with nobody at the host. Off: only while someone is there (`RemoteHost.isAttended`).
+  public var unattended: Bool
+  /// When it ends, in seconds since 1970 (0: it doesn't).
+  public var expires: UInt64
+
+  public init(view: Bool, input: Bool, jobs: Bool, unattended: Bool, expires: UInt64 = 0) {
+    self.view = view
+    self.input = input
+    self.jobs = jobs
+    self.unattended = unattended
+    self.expires = expires
+  }
+
+  public static let fullControl = Grant(view: true, input: true, jobs: true, unattended: true)
+  public static let viewOnly = Grant(view: true, input: false, jobs: false, unattended: true)
+  /// A viewer's until it's approved.
+  public static let nothing = Grant(view: false, input: false, jobs: false, unattended: false)
+
+  public var isExpired: Bool { expires != 0 && UInt64(Date().timeIntervalSince1970) >= expires }
+
+  /// Whether a viewer holding this grant may send this message. No default case on purpose: a new message has to say
+  /// what it takes.
+  public func allows(_ message: ControlMessage) -> Bool {
+    switch message {
+    case .hello, .pairing, .ping, .pong, .bye: true
+    case .requestKeyframe, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .listWindows, .selectWindow: view
+    case .input, .inputMode: input
+    case .job: jobs && view
+    case .streamStarted, .links, .windows, .jobData, .jobResult: false  // only a host sends these
+    }
+  }
 }
 
 public struct StreamInfo: Sendable, Equatable {
@@ -406,6 +450,10 @@ public struct WireWriter {
     blob(proof?.publicKey ?? Data())
     blob(proof?.signature ?? Data())
   }
+  public mutating func grant(_ grant: Grant) {
+    u8((grant.view ? 1 : 0) | (grant.input ? 2 : 0) | (grant.jobs ? 4 : 0) | (grant.unattended ? 8 : 0))
+    u64(grant.expires)
+  }
   /// A string with a 32-bit length prefix, for text that can run long (a job's output).
   public mutating func longString(_ s: String) {
     let utf8 = Data(s.utf8)
@@ -466,6 +514,11 @@ public struct WireReader {
     let (key, signature) = (try blob(), try blob())
     return key.isEmpty ? nil : DeviceProof(publicKey: key, signature: signature)
   }
+  public mutating func grant() throws -> Grant {
+    let bits = try u8()
+    return Grant(
+      view: bits & 1 != 0, input: bits & 2 != 0, jobs: bits & 4 != 0, unattended: bits & 8 != 0, expires: try u64())
+  }
   public mutating func rest() -> Data { (try? take(remaining)) ?? Data() }
   public mutating func longString() throws -> String {
     let n = Int(try u32())
@@ -506,12 +559,13 @@ extension ControlMessage {
       w.u8(Tag.pairing.rawValue)
       switch p {
       case .commit(let hash): w.u8(0); w.blob(hash)
-      case .approved(let tokenProof): w.u8(1); w.blob(tokenProof)
+      case .approved(let grant, let tokenProof): w.u8(1); w.grant(grant); w.blob(tokenProof)
       case .denied: w.u8(2)
       case .viewerConfirmed: w.u8(3)
       case .reveal(let nonce): w.u8(4); w.blob(nonce)
       case .codeNeeded: w.u8(5)
       case .hostProof(let proof): w.u8(6); w.proof(proof)
+      case .grantChanged(let grant): w.u8(7); w.grant(grant)
       }
     case .streamStarted(let s):
       w.u8(Tag.streamStarted.rawValue)
@@ -636,7 +690,9 @@ extension ControlMessage {
     case .pairing:
       switch try r.u8() {
       case 0: self = .pairing(.commit(try r.blob()))
-      case 1: self = .pairing(.approved(tokenProof: try r.blob()))
+      case 1:
+        let grant = try r.grant()
+        self = .pairing(.approved(grant: grant, tokenProof: try r.blob()))
       case 2: self = .pairing(.denied)
       case 3: self = .pairing(.viewerConfirmed)
       case 4: self = .pairing(.reveal(try r.blob()))
@@ -644,6 +700,7 @@ extension ControlMessage {
       case 6:
         guard let proof = try r.proof() else { throw WireError.invalidValue }
         self = .pairing(.hostProof(proof))
+      case 7: self = .pairing(.grantChanged(try r.grant()))
       default: throw WireError.invalidValue
       }
     case .streamStarted:

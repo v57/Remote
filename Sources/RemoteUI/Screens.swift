@@ -80,7 +80,7 @@ public struct SessionView: View {
 
   /// The title's status line: the host, when the stream is named after one of its windows.
   private var titleMeta: [String] {
-    session.title == session.host.name ? [] : [session.host.name]
+    (session.title == session.host.name ? [] : [session.host.name]) + (session.grant?.input == false ? ["View only"] : [])
   }
 
   /// The title's live icon: working until the stream starts, failed once it closed.
@@ -350,6 +350,8 @@ public struct HostList: View {
 /// Sharing this Mac (or this Linux or Windows desktop): on and off, what's shared, who may connect.
 public struct HostPanel: View {
   @Bindable var controller: HostController
+  /// What the device asking now gets if the user allows it.
+  @State private var access = Grant.fullControl
 
   public init(controller: HostController) {
     self.controller = controller
@@ -429,25 +431,38 @@ public struct HostPanel: View {
         FormCard("Approved devices", footer: "They connect without asking again.") {
           ForEach(controller.trustedViewers, id: \.fingerprint) { viewer in
             FormRow(viewer.name, help: String(viewer.fingerprint.prefix(16)), systemImage: "ipad", hue: .gray) {
-              Button("Remove", role: .destructive) { controller.revoke(viewer.fingerprint) }.buttonStyle(.kit)
+              HStack {
+                KitPicker(
+                  selection: Binding(
+                    get: { viewer.grant },
+                    set: { controller.setGrant($0, for: viewer.fingerprint) }),
+                  options: Self.accessOptions)
+                Button("Remove", role: .destructive) { controller.revoke(viewer.fingerprint) }.buttonStyle(.kit)
+              }
             }
           }
         }
       }
     }
     .kitDialog(
-      "Allow \(controller.pendingRequest?.deviceName ?? "this device") to control \(Self.thisDeviceInSentence)?",
+      "Allow \(controller.pendingRequest?.deviceName ?? "this device") to connect to \(Self.thisDeviceInSentence)?",
       isPresented: Binding(
         get: { controller.pendingRequest != nil },
         set: { if !$0 { controller.pendingRequest?.deny(); controller.pendingRequest = nil } }),
       message: "Check that it shows the same code.", systemImage: "checkmark.shield", confirm: "Allow"
     ) {
-      KitSafetyCode(controller.pendingRequest?.code ?? "", groupSize: 3, columns: 2)
+      VStack(spacing: KitMetrics.gutter) {
+        KitSafetyCode(controller.pendingRequest?.code ?? "", groupSize: 3, columns: 2)
+        KitPicker(selection: $access, options: Self.accessOptions)
+      }
     } action: {
-      controller.pendingRequest?.approve()
+      controller.pendingRequest?.approve(access)
       controller.pendingRequest = nil
+      access = .fullControl
     }
   }
+
+  private static let accessOptions: [(String, Grant)] = [("Full control", .fullControl), ("View only", .viewOnly)]
 
   #if os(macOS)
   private static let thisDevice = "This Mac"

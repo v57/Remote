@@ -57,6 +57,8 @@ public final class ViewerSession: Identifiable {
   /// How the host puts this session's input into its window, once a host that lets viewers choose (a Mac sharing
   /// windows) said: in the background, or with its own pointer on the window brought forward (hover works).
   public private(set) var inputMode: InputMode?
+  /// What the host lets this device do, once it said.
+  public private(set) var grant: Grant?
 
   /// Asks for the other mode; `inputMode` follows the host's answer.
   public func setInputMode(_ mode: InputMode) { viewer?.setInputMode(mode) }
@@ -172,6 +174,7 @@ public final class ViewerSession: Identifiable {
       }
       viewer.onWindows = { [weak self] list in Task { @MainActor in self?.windows = list } }
       viewer.onInputMode = { [weak self] mode in Task { @MainActor in self?.inputMode = mode } }
+      viewer.onGrant = { [weak self] grant in Task { @MainActor in self?.grant = grant } }
       presenter.onVisibleChange = { [weak self] rect in
         Task { @MainActor in
           self?.isZoomed = !rect.isFull
@@ -276,7 +279,7 @@ public final class HostController {
   public private(set) var state: RemoteHost.State = .idle
   public private(set) var error: String?
   public var pendingRequest: RemoteHost.PairingRequest?
-  public private(set) var trustedViewers: [(fingerprint: String, name: String)] = []
+  public private(set) var trustedViewers: [(fingerprint: String, name: String, grant: Grant)] = []
   public var source: Source = .display
   /// The window shared when `source` is `.window`.
   public var windowID: UInt32?
@@ -379,6 +382,7 @@ public final class HostController {
           }
         })
       host.deviceKeys = Device.keys
+      host.isAttended = { MacAttendance.someoneIsHere }
       if source == .anyWindow {
         // In place: a private display holds one window at a time (FB17797423), and each stream is one window.
         host.windowSources = .init(
@@ -443,8 +447,18 @@ public final class HostController {
     reloadTrusted()
   }
 
+  /// Changes what an approved viewer may do, at once if it's connected.
+  public func setGrant(_ grant: Grant, for fingerprint: String) {
+    if var entry = trust.entry(fingerprint) {
+      entry.grant = grant
+      trust.save(entry)
+    }
+    host?.setGrant(grant, viewer: fingerprint)
+    reloadTrusted()
+  }
+
   private func reloadTrusted() {
-    trustedViewers = trust.trusted.map { ($0.key, $0.value) }.sorted { $0.name < $1.name }
+    trustedViewers = trust.entries.map { ($0.fingerprint, $0.name, $0.grant) }.sorted { $0.name < $1.name }
   }
 }
 #endif

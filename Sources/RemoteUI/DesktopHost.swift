@@ -37,7 +37,7 @@ public final class HostController {
   public private(set) var state: RemoteHost.State = .idle
   public private(set) var error: String?
   public var pendingRequest: RemoteHost.PairingRequest?
-  public private(set) var trustedViewers: [(fingerprint: String, name: String)] = []
+  public private(set) var trustedViewers: [(fingerprint: String, name: String, grant: Grant)] = []
   public var source: Source = .display
   /// The window shared when `source` is `.window`.
   public var windowID: UInt32?
@@ -155,8 +155,18 @@ public final class HostController {
     reloadTrusted()
   }
 
+  /// Changes what an approved viewer may do, at once if it's connected.
+  public func setGrant(_ grant: Grant, for fingerprint: String) {
+    if var entry = trust.entry(fingerprint) {
+      entry.grant = grant
+      trust.save(entry)
+    }
+    host?.setGrant(grant, viewer: fingerprint)
+    reloadTrusted()
+  }
+
   private func reloadTrusted() {
-    trustedViewers = trust.trusted.map { ($0.key, $0.value) }.sorted { $0.name < $1.name }
+    trustedViewers = trust.entries.map { ($0.fingerprint, $0.name, $0.grant) }.sorted { $0.name < $1.name }
   }
 }
 #endif

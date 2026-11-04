@@ -42,9 +42,9 @@ public final class RemoteHost: @unchecked Sendable {
     public let deviceName: String
     public let fingerprint: String
     public let code: String
-    let decide: @Sendable (Bool) -> Void
-    public func approve() { decide(true) }
-    public func deny() { decide(false) }
+    let decide: @Sendable (Grant?) -> Void
+    public func approve(_ grant: Grant = .fullControl) { decide(grant) }
+    public func deny() { decide(nil) }
   }
 
   public enum State: Sendable, Equatable {
@@ -79,6 +79,8 @@ public final class RemoteHost: @unchecked Sendable {
   public var windowSources: WindowSources?
   /// The user's other devices, when this host shares a vault with them: they come in without a code.
   public var deviceKeys: (any DeviceKeys)?
+  /// Whether someone is at this device. Nil: nobody can tell, so grants that need someone there don't work.
+  public var isAttended: (@Sendable () -> Bool)?
   /// The most streams one viewer may open.
   public var maxStreams = 8
 
@@ -127,6 +129,15 @@ public final class RemoteHost: @unchecked Sendable {
   /// it leaves. Take it out of the trust store first, or it comes straight back.
   public func disconnect(viewer fingerprint: String) {
     for session in lock.withLock({ sessions.filter { $0.peerFingerprint == fingerprint } }) { session.remove() }
+  }
+
+  /// Changes what a viewer may do: for its next visit, and at once in every stream it has open.
+  public func setGrant(_ grant: Grant, viewer fingerprint: String) {
+    if var entry = trust.entry(fingerprint) {
+      entry.grant = grant
+      trust.save(entry)
+    }
+    for session in lock.withLock({ sessions.filter { $0.peerFingerprint == fingerprint } }) { session.change(grant) }
   }
 
   /// Streams open now.
@@ -179,6 +190,10 @@ public final class RemoteHost: @unchecked Sendable {
     var peer: PeerIdentity?
     var hello: Hello?
     var approved = false
+    /// What this viewer may do; nothing until it's approved. Every message goes through it (`handle`).
+    var grant = Grant.nothing
+    /// The check of a grant with limits is running.
+    var watchesGrant = false
     /// The viewer doesn't know this host yet (`Hello.needsCode`) and hasn't said it believes it: no stream until then.
     var awaitingViewer = false
     var streamStarted = false
@@ -239,6 +254,7 @@ public final class RemoteHost: @unchecked Sendable {
     lazy var jobs = JobRunner(session: self, host: host)
 
     var jobSource: (any CaptureSource)? { lock.withLock { source } }
+    var jobGrant: Grant { lock.withLock { grant } }
     func jobSend(_ message: ControlMessage) { send(message) }
     func noteInput(at time: UInt64) { lock.withLock { lastInputAt = time } }
 
@@ -264,7 +280,8 @@ public final class RemoteHost: @unchecked Sendable {
 
     /// Input for the shared content: the demo pattern takes it itself, everything else goes through the injector.
     func jobInject(_ event: InputEvent) {
-      guard let source = lock.withLock({ source }) else { return }
+      // The one way to the injector, for the viewer's input and for jobs': what the viewer may do is checked here too.
+      guard let source = lock.withLock({ grant.input ? source : nil }) else { return }
       if let interactive = source as? any InteractiveSource {
         interactive.receive(event)
       } else if let geometry = source.geometry {
@@ -388,6 +405,14 @@ public final class RemoteHost: @unchecked Sendable {
       case .hello, .ping, .bye, .pairing: break
       default: guard isApproved else { return }
       }
+      guard grantHolds() else { return }
+      guard lock.withLock({ grant }).allows(message) else {
+        remoteLog("host", "this viewer's grant doesn't allow \(message)")
+        if case .job(let request) = message {
+          send(.jobResult(JobResult(id: request.id, ok: false, text: "failed: this device isn't allowed to run jobs here")))
+        }
+        return
+      }
       switch message {
       case .pairing(.viewerConfirmed):
         lock.withLock { awaitingViewer = false }
@@ -432,7 +457,7 @@ public final class RemoteHost: @unchecked Sendable {
         {
           remoteLog("host", "\(viewerHello.deviceName) knows the agent token: approved")
           approve(
-            remember: false, tokenProof: AgentToken.hostProof(token: token, viewer: peer.fingerprint, host: own))
+            remember: false, grant: .fullControl, tokenProof: AgentToken.hostProof(token: token, viewer: peer.fingerprint, host: own))
         } else if let keys = host.deviceKeys, let proof = viewerHello.deviceProof,
           keys.verify(proof, of: DeviceProof.message(side: .viewer, signer: peer.fingerprint, peer: own))
         {
@@ -440,9 +465,9 @@ public final class RemoteHost: @unchecked Sendable {
           if let mine = keys.sign(DeviceProof.message(side: .host, signer: own, peer: peer.fingerprint)) {
             send(.pairing(.hostProof(mine)))
           }
-          approve(remember: false)
-        } else if host.trust.isTrusted(peer.fingerprint), !viewerHello.needsCode {
-          approve(remember: false)
+          approve(remember: false, grant: .fullControl)
+        } else if let entry = host.trust.entry(peer.fingerprint), !entry.grant.isExpired, !viewerHello.needsCode {
+          approve(remember: false, grant: entry.grant)
         } else {
           askForCode()
         }
@@ -513,19 +538,78 @@ public final class RemoteHost: @unchecked Sendable {
         viewerNonce: viewerNonce, hostNonce: nonce, viewer: peer.fingerprint, host: connection.localFingerprint)
       host.onStateChange?(.pairing(viewer: hello.deviceName, code: code))
       let request = PairingRequest(deviceName: hello.deviceName, fingerprint: peer.fingerprint, code: code) {
-        [weak self] allowed in
+        [weak self] grant in
         guard let self else { return }
-        if allowed { self.approve(remember: true) } else { self.send(.pairing(.denied)); self.close() }
+        if let grant {
+          self.approve(remember: true, grant: grant)
+        } else {
+          self.send(.pairing(.denied))
+          self.close()
+        }
       }
       host.onPairingRequest?(request)
     }
 
-    func approve(remember: Bool, tokenProof: Data = Data()) {
+    func approve(remember: Bool, grant: Grant, tokenProof: Data = Data()) {
       guard let peer = lock.withLock({ peer }), let hello = lock.withLock({ hello }) else { return }
-      if remember { host.trust.trust(peer.fingerprint, name: hello.deviceName) }
-      lock.withLock { approved = true }
-      send(.pairing(.approved(tokenProof: tokenProof)))
+      if remember { host.trust.trust(peer.fingerprint, name: hello.deviceName, grant: grant) }
+      lock.withLock {
+        approved = true
+        self.grant = grant
+      }
+      guard grantHolds() else { return }
+      send(.pairing(.approved(grant: grant, tokenProof: tokenProof)))
+      watchGrant()
       beginIfReady()
+    }
+
+    /// Whether an approved viewer's grant still holds; one that ran out or needs someone here ends the session. Off the
+    /// wire there's nothing to trust, so it's checked on this device's clock on every message and on a timer.
+    private func grantHolds() -> Bool {
+      let (isApproved, grant) = lock.withLock { (approved, grant) }
+      guard isApproved else { return true }
+      let name = host.configuration.deviceName
+      if grant.isExpired {
+        remove(reason: "This device's access to \(name) has ended.")
+        return false
+      }
+      if !grant.unattended, host.isAttended?() != true {
+        remove(reason: "This device can use \(name) only while someone is there.")
+        return false
+      }
+      return true
+    }
+
+    /// A grant with limits is checked each second as well, for a viewer that only watches and sends nothing.
+    private func watchGrant() {
+      let starts = lock.withLock { () -> Bool in
+        guard !watchesGrant, grant.expires != 0 || !grant.unattended else { return false }
+        watchesGrant = true
+        return true
+      }
+      guard starts else { return }
+      Task { [weak self] in
+        while let self, !self.lock.withLock({ self.closed }), self.grantHolds() {
+          try? await Task.sleep(for: .seconds(1))
+        }
+      }
+    }
+
+    /// The user changed what this viewer may do, during its session.
+    func change(_ new: Grant) {
+      let (isApproved, had) = lock.withLock { () -> (Bool, Grant) in
+        let had = grant
+        if approved { grant = new }
+        return (approved, had)
+      }
+      guard isApproved else { return }
+      if had.input, !new.input { releaseHeldInput() }
+      guard new.view else {
+        return remove(reason: "\(host.configuration.deviceName) no longer lets this device watch.")
+      }
+      guard grantHolds() else { return }
+      send(.pairing(.grantChanged(new)))
+      watchGrant()
     }
 
     /// The stream starts once the host approved and the viewer believes the host.
@@ -538,8 +622,9 @@ public final class RemoteHost: @unchecked Sendable {
       guard let hello else { return }
       if let links = host.links?(), !links.addresses.isEmpty { send(.links(links)) }
       // Where the viewer may switch it: the mode its input goes in until it does.
-      if let mode = currentInputMode { send(.inputMode(mode)) }
-      startStreaming(hello)
+      if lock.withLock({ grant.input }), let mode = currentInputMode { send(.inputMode(mode)) }
+      // Allowed in but not to watch: nothing to send.
+      if lock.withLock({ grant.view }) { startStreaming(hello) }
     }
 
     func startStreaming(_ hello: Hello) {
@@ -877,8 +962,8 @@ public final class RemoteHost: @unchecked Sendable {
 
     /// The user removed this viewer: it stops counting as approved first, so nothing it sends counts any more and it
     /// can't come back to this session over another link, which a closed link alone waits a few seconds for.
-    func remove() {
-      send(.bye(reason: "\(host.configuration.deviceName) removed this device."))
+    func remove(reason: String? = nil) {
+      send(.bye(reason: reason ?? "\(host.configuration.deviceName) removed this device."))
       lock.withLock { approved = false }
       close()
       teardown()
@@ -897,14 +982,20 @@ public final class RemoteHost: @unchecked Sendable {
       #if canImport(VideoToolbox)
       scaler.invalidate()
       #endif
+      releaseHeldInput(source)
+      if let source { Task { await source.stop() } }
+      host.ended(self)
+    }
+
+    /// What this viewer held down on the host's own pointer and keyboard comes up.
+    private func releaseHeldInput(_ held: (any CaptureSource)? = nil) {
       #if os(macOS)
+      let source = held ?? lock.withLock { self.source }
       if let geometry = source?.geometry, geometry.processID == nil || currentInputMode == .localMouse {
         (host.injector as? DisplayInjector)?.releaseAll(into: geometry)
         (host.injector as? MacInputInjector)?.display.releaseAll(into: geometry)
       }
       #endif
-      if let source { Task { await source.stop() } }
-      host.ended(self)
     }
   }
 }

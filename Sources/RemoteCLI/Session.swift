@@ -250,6 +250,11 @@ final class Session: @unchecked Sendable {
   func run(_ command: Command) throws(Failure) {
     try requireStreaming()
     switch command {
+    case .move, .click, .drag, .scroll, .key, .type, .input:
+      if !viewer.grant.input { throw Failure("this host lets this device watch only, so it took no input") }
+    default: break
+    }
+    switch command {
     case .wait(let s):
       // Wakes early only when the session ends.
       let deadline = Date(timeIntervalSinceNow: s)

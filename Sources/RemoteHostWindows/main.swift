@@ -95,7 +95,7 @@ host.onPairingRequest = { [approvesEveryone, pending] request in
     return request.approve()
   }
   pending.lock.withLock { pending.requests.append(request) }
-  print("Remote: \(request.deviceName) wants to connect, code \(request.code). Let it in? [y/N]")
+  print("Remote: \(request.deviceName) wants to connect, code \(request.code). Let it in? [y: full control, v: view only, N]")
 }
 host.onStateChange = { state in
   switch state {
@@ -119,7 +119,11 @@ Thread.detachNewThread { [pending] in
   while let line = readLine() {
     guard let request = pending.lock.withLock({ pending.requests.isEmpty ? nil : pending.requests.removeFirst() })
     else { continue }
-    if line.lowercased().hasPrefix("y") { request.approve() } else { request.deny() }
+    switch line.lowercased().prefix(1) {
+    case "y": request.approve(.fullControl)
+    case "v": request.approve(.viewOnly)
+    default: request.deny()
+    }
   }
 }
 dispatchMain()

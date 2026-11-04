@@ -8,11 +8,14 @@ public struct TrustEntry: Codable, Sendable, Equatable {
   public var name: String
   /// On a viewer: the endpoints and devices this host is pinned to (`RemoteViewer.hostKey`). A host never reads them.
   public var endpoints: [String]
+  /// On a host: what this viewer may do. A viewer never reads it.
+  public var grant: Grant
 
-  public init(fingerprint: String, name: String, endpoints: [String] = []) {
+  public init(fingerprint: String, name: String, endpoints: [String] = [], grant: Grant = .fullControl) {
     self.fingerprint = fingerprint
     self.name = name
     self.endpoints = endpoints
+    self.grant = grant
   }
 }
 
@@ -28,8 +31,8 @@ extension TrustStore {
   public func entry(_ fingerprint: String) -> TrustEntry? { entries.first { $0.fingerprint == fingerprint } }
   public func isTrusted(_ fingerprint: String) -> Bool { entry(fingerprint) != nil }
   /// Approves a peer, keeping what's known about it already.
-  public func trust(_ fingerprint: String, name: String) {
-    save(TrustEntry(fingerprint: fingerprint, name: name, endpoints: entry(fingerprint)?.endpoints ?? []))
+  public func trust(_ fingerprint: String, name: String, grant: Grant = .fullControl) {
+    save(TrustEntry(fingerprint: fingerprint, name: name, endpoints: entry(fingerprint)?.endpoints ?? [], grant: grant))
   }
   public var trusted: [String: String] {
     Dictionary(entries.map { ($0.fingerprint, $0.name) }, uniquingKeysWith: { first, _ in first })

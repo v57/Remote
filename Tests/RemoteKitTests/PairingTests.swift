@@ -48,7 +48,7 @@ final class FakeHost: @unchecked Sendable {
     viewer.start()
     #expect(await waitUntil { fake.hello != nil })
     #expect(fake.hello?.needsCode == true)
-    fake.say(.pairing(.approved(tokenProof: Data())))
+    fake.say(.pairing(.approved(grant: .fullControl, tokenProof: Data())))
     fake.say(.streamStarted(StreamInfo(codec: .h264, width: 640, height: 360, fps: 60, bitrate: 1_000_000)))
     fake.say(.windows([WindowInfo(id: 1, app: "Fake", title: "Fake", width: 1, height: 1)]))
     let listed = Counter()
@@ -160,7 +160,7 @@ final class FakeHost: @unchecked Sendable {
     let proof = try #require(fake.hello?.tokenProof)
     #expect(!proof.isEmpty)
     // Proof for another pair of devices is worth nothing: an answer that doesn't know the token verifies nothing.
-    fake.say(.pairing(.approved(tokenProof: proof)))
+    fake.say(.pairing(.approved(grant: .fullControl, tokenProof: proof)))
     try await Task.sleep(for: .milliseconds(200))
     #expect(probe.lock.withLock { !probe.states.contains(.waitingForStream) })
     viewer.close()
@@ -431,5 +431,195 @@ final class TestDeviceKeys: DeviceKeys, @unchecked Sendable {
     viewer.confirmHost()
     #expect(await waitUntil { probe.frames.count >= 1 })
     viewer.close()
+  }
+}
+
+
+/// What a viewer may do is the host's to enforce, for every message (Ideas/Security/design.md, R3): these talk to it the
+/// way a modified viewer would, sending what the real one holds back.
+@Suite(.serialized) struct GrantTests {
+  final class Fixture {
+    let host: RemoteHost
+    let injector = RecordingInjector()
+    let trust = MemoryTrustStore()
+    let viewer: FakeViewer
+
+    init(grant: Grant, tools: Bool = false, attended: (@Sendable () -> Bool)? = nil) {
+      var configuration = RemoteHost.Configuration(deviceName: "Test Mac", fps: 60)
+      configuration.hostTools = tools
+      host = RemoteHost(
+        configuration: configuration, trust: trust, injector: injector,
+        makeSource: { SyntheticSource(width: 640, height: 360) })
+      host.isAttended = attended
+      trust.save(TrustEntry(fingerprint: "loopback-viewer", name: "Fake", grant: grant))
+      let (hostSide, viewerSide) = LoopbackTransport.pair()
+      viewer = FakeViewer(viewerSide)
+      host.accept(hostSide)
+      viewer.say(.hello(Hello(role: .viewer, deviceName: "Fake", codecs: [.h264], streamID: 1)))
+    }
+
+    var bye: String? {
+      viewer.messages.lazy.compactMap { if case .bye(let reason) = $0 { reason } else { nil } }.first
+    }
+    var grantHeard: Grant? {
+      viewer.messages.lazy.compactMap { message -> Grant? in
+        if case .pairing(.approved(let grant, _)) = message { grant } else { nil }
+      }.first
+    }
+    var hasStream: Bool {
+      viewer.messages.contains { if case .streamStarted = $0 { true } else { false } }
+    }
+    func result(_ id: UInt32) -> JobResult? {
+      viewer.messages.lazy.compactMap { if case .jobResult(let r) = $0, r.id == id { r } else { nil } }.first
+    }
+  }
+
+  @Test func viewOnlyWatchesButNothingItSendsTakesEffect() async throws {
+    let f = Fixture(grant: .viewOnly)
+    #expect(await waitUntil { f.grantHeard == .viewOnly && f.hasStream })
+    f.viewer.say(.input(.pointerMove(x: 0.5, y: 0.5)))
+    f.viewer.say(.input(.text("rm -rf")))
+    f.viewer.say(.inputMode(.localMouse))
+    f.viewer.say(.job(JobRequest(id: 1, command: "click 0.5 0.5")))
+    #expect(await waitUntil { f.result(1) != nil })
+    #expect(f.result(1)?.ok == false)
+    // Still answering, and still nothing went in.
+    f.viewer.say(.ping(1))
+    #expect(await waitUntil { f.viewer.messages.contains(.pong(1)) })
+    #expect(f.injector.events.isEmpty)
+    #expect(!f.viewer.messages.contains { if case .inputMode = $0 { true } else { false } })
+  }
+
+  @Test func fullControlInjects() async throws {
+    let f = Fixture(grant: .fullControl)
+    #expect(await waitUntil { f.hasStream })
+    f.viewer.say(.input(.pointerMove(x: 0.5, y: 0.5)))
+    #expect(await waitUntil { !f.injector.events.isEmpty })
+  }
+
+  @Test func jobsWithoutInputCantPostInputOrUseHostTools() async throws {
+    let f = Fixture(grant: Grant(view: true, input: false, jobs: true, unattended: true), tools: true)
+    #expect(await waitUntil { f.hasStream })
+    f.viewer.say(.job(JobRequest(id: 1, command: "click 0.5 0.5")))
+    #expect(await waitUntil { f.result(1) != nil })
+    #expect(f.result(1)?.ok == false)
+    f.viewer.say(.job(JobRequest(id: 2, command: "logs 1")))
+    #expect(await waitUntil { f.result(2) != nil })
+    #expect(f.result(2)?.ok == false)
+    #expect(f.result(2)?.text.contains("may not use host tools") == true)
+    #expect(f.injector.events.isEmpty)
+    // Jobs that only read still run.
+    f.viewer.say(.job(JobRequest(id: 3, command: "mark start")))
+    #expect(await waitUntil { f.result(3) != nil })
+    #expect(f.result(3)?.ok == true)
+  }
+
+  @Test func withoutViewThereIsNoStreamAndNoWindowList() async throws {
+    let f = Fixture(grant: Grant(view: false, input: true, jobs: false, unattended: true))
+    #expect(await waitUntil { f.grantHeard != nil })
+    f.viewer.say(.listWindows)
+    f.viewer.say(.ping(2))
+    #expect(await waitUntil { f.viewer.messages.contains(.pong(2)) })
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!f.hasStream)
+    #expect(!f.viewer.messages.contains { if case .windows = $0 { true } else { false } })
+  }
+
+  @Test func anExpiredApprovalAsksAgain() async throws {
+    let past = UInt64(Date().timeIntervalSince1970) - 10
+    let f = Fixture(grant: Grant(view: true, input: true, jobs: true, unattended: true, expires: past))
+    let requests = PairingRequests()
+    f.host.onPairingRequest = { requests.add($0) }
+    #expect(await waitUntil { f.viewer.messages.contains { if case .pairing(.commit) = $0 { true } else { false } } })
+    #expect(f.grantHeard == nil)
+    #expect(!f.hasStream)
+  }
+
+  @Test func aGrantThatRunsOutEndsTheSessionThoughTheViewerSendsNothing() async throws {
+    let soon = UInt64(Date().timeIntervalSince1970) + 2
+    let f = Fixture(grant: Grant(view: true, input: true, jobs: true, unattended: true, expires: soon))
+    #expect(await waitUntil { f.hasStream })
+    #expect(await waitUntil(6) { f.bye != nil })
+    #expect(await waitUntil { f.host.streamCount == 0 })
+  }
+
+  @Test func anAttendedGrantWorksOnlyWhileSomeoneIsThere() async throws {
+    // Nobody can tell whether anyone's there: it doesn't work.
+    let attended = Grant(view: true, input: true, jobs: true, unattended: false)
+    let unknown = Fixture(grant: attended)
+    #expect(await waitUntil { unknown.bye != nil })
+    #expect(!unknown.hasStream)
+
+    let here = Flag(true)
+    let f = Fixture(grant: attended, attended: { here.value })
+    #expect(await waitUntil { f.hasStream })
+    f.viewer.say(.input(.pointerMove(x: 0.5, y: 0.5)))
+    #expect(await waitUntil { !f.injector.events.isEmpty })
+    // They leave: the session ends without the viewer doing anything.
+    here.value = false
+    #expect(await waitUntil(4) { f.bye != nil })
+    #expect(await waitUntil { f.host.streamCount == 0 })
+  }
+
+  @Test func changingAGrantAppliesAtOnce() async throws {
+    let f = Fixture(grant: .fullControl)
+    #expect(await waitUntil { f.hasStream })
+    f.viewer.say(.input(.pointerMove(x: 0.1, y: 0.1)))
+    #expect(await waitUntil { f.injector.events.count == 1 })
+
+    f.host.setGrant(.viewOnly, viewer: "loopback-viewer")
+    #expect(await waitUntil { f.viewer.messages.contains(.pairing(.grantChanged(.viewOnly))) })
+    #expect(f.trust.entry("loopback-viewer")?.grant == .viewOnly)
+    f.viewer.say(.input(.pointerMove(x: 0.2, y: 0.2)))
+    f.viewer.say(.ping(3))
+    #expect(await waitUntil { f.viewer.messages.contains(.pong(3)) })
+    #expect(f.injector.events.count == 1)
+  }
+
+  @Test func aRealViewerHearsItsGrantAndHoldsBackInput() async throws {
+    let injector = RecordingInjector()
+    let trust = MemoryTrustStore()
+    trust.save(TrustEntry(fingerprint: "loopback-viewer", name: "Test iPad", grant: .viewOnly))
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test Mac", fps: 60), trust: trust, injector: injector,
+      makeSource: { SyntheticSource(width: 640, height: 360) })
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
+    let probe = ViewerProbe()
+    probe.attach(viewer)
+    host.accept(hostSide)
+    viewer.start()
+    #expect(await waitUntil { if case .streaming = probe.last { true } else { false } })
+    #expect(viewer.grant == .viewOnly)
+    viewer.send(.pointerMove(x: 0.5, y: 0.5))
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(injector.events.isEmpty)
+  }
+
+  @Test func theUserPicksTheGrantWhenApproving() async throws {
+    let trust = MemoryTrustStore()
+    let host = RemoteHost(
+      configuration: .init(deviceName: "Test Mac", fps: 60), trust: trust, injector: RecordingInjector(),
+      makeSource: { SyntheticSource(width: 640, height: 360) })
+    let requests = PairingRequests()
+    host.onPairingRequest = { requests.add($0) }
+    let (hostSide, viewerSide) = LoopbackTransport.pair()
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
+    host.accept(hostSide)
+    viewer.start()
+    #expect(await waitUntil { requests.first != nil })
+    try #require(requests.first).approve(.viewOnly)
+    #expect(await waitUntil { viewer.grant == .viewOnly })
+    #expect(trust.entry("loopback-viewer")?.grant == .viewOnly)
+  }
+}
+
+final class Flag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: Bool
+  init(_ value: Bool) { stored = value }
+  var value: Bool {
+    get { lock.withLock { stored } }
+    set { lock.withLock { stored = newValue } }
   }
 }
