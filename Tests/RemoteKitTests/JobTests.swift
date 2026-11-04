@@ -39,7 +39,7 @@ final class JobProbe: @unchecked Sendable {
 /// a cropped still at an anchored corner, and a capture of the card's slide with its sounds.
 @Suite(.serialized) struct JobTests {
   @Test func demoJobsOverLoopback() async throws {
-    var configuration = RemoteHost.Configuration(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60)
+    var configuration = RemoteHost.Configuration(deviceName: "Test Mac", fps: 60)
     configuration.agentToken = "secret"
     let host = RemoteHost(
       configuration: configuration, trust: MemoryTrustStore(), injector: RecordingInjector(),

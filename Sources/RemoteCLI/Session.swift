@@ -50,10 +50,14 @@ final class Session: @unchecked Sendable {
   /// Where result lines go: stdout, or a collector while `serve` answers a tool call.
   var emit: @Sendable (String) -> Void = { say($0) }
 
-  init(viewer: RemoteViewer, timeout: Double, outDirectory: URL) {
+  /// A person is at the terminal to compare a new host's code.
+  let asks: Bool
+
+  init(viewer: RemoteViewer, timeout: Double, outDirectory: URL, asks: Bool) {
     self.viewer = viewer
     self.timeout = timeout
     self.outDirectory = outDirectory
+    self.asks = asks
     viewer.onJobData = { [weak self] data in
       guard let self else { return }
       self.condition.withLock {
@@ -104,13 +108,32 @@ final class Session: @unchecked Sendable {
       state = new
       framesAtAnnouncement = frameCount
       condition.broadcast()
-      if case .pairing(let code) = new, !shownPairing {
+      if case .pairing(let code, _) = new, !shownPairing {
         shownPairing = true
         return code
       }
       return nil
     }
     if let showCode { say("pairing code \(Self.spaced(showCode)) — approve it on the host") }
+    if case .pairing(_, hostVerified: false) = new { compareCode() }
+  }
+
+  /// A host this tool doesn't know: only a person can say the codes match. Without one the run stops here, before
+  /// anything counts from a host nobody checked.
+  private func compareCode() {
+    guard asks else {
+      condition.withLock {
+        state = .closed(
+          reason:
+            "this host is new here and nobody can compare its code; pass --trust-new-host for a test host you started yourself")
+        condition.broadcast()
+      }
+      return viewer.close()
+    }
+    say("this host is new here: does it show the same code? [y/N]")
+    Thread.detachNewThread { [viewer] in
+      if readLine()?.lowercased().hasPrefix("y") == true { viewer.confirmHost() } else { viewer.rejectHost() }
+    }
   }
 
   /// Why the session ended, as a failure (exit status 3 when the host declined this device). Under the lock.

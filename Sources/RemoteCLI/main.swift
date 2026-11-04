@@ -97,16 +97,23 @@ do {
   exit(1)
 }
 
+/// The hosts this tool verified, each pinned to the address it was reached at. Plain JSON: a process of this user can
+/// edit it, and can replace this binary as well, so a signature here would protect nothing.
+let knownHosts = FileTrustStore(
+  url: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("dev.v57.remote.cli").appendingPathComponent("known-hosts.json"))
+
 func makeSession() -> Session {
   let viewer = RemoteViewer(
     deviceName: options.name, connection: QUICTransport.connect(to: options.endpoint, identity: identity),
-    trust: MemoryTrustStore(), window: options.window)
+    trust: knownHosts, hostKey: options.display, window: options.window)
+  viewer.acceptsNewHost = options.trustNewHost
   // A link that fails mid-run (a VM's network hiccup) is reached again the same way; the stream carries on. `serve`
   // starts a new session instead: there the host restarting (a rebuilt app) is the usual reason.
   let endpoint = options.endpoint
   if !serving { viewer.reconnect = { QUICTransport.connect(to: endpoint, identity: identity) } }
   viewer.token = options.token
-  return Session(viewer: viewer, timeout: options.timeout, outDirectory: options.outDirectory)
+  return Session(viewer: viewer, timeout: options.timeout, outDirectory: options.outDirectory, asks: !serving && isatty(0) != 0)
 }
 
 if serving {

@@ -101,7 +101,7 @@ public final class HostController {
         }
       }
       var configuration = RemoteHost.Configuration(
-        deviceName: Device.name, fingerprint: identity.fingerprint, codecs: [.h264], bitrate: bitrate ?? 8_000_000,
+        deviceName: Device.name, codecs: [.h264], bitrate: bitrate ?? 8_000_000,
         fps: 30, maxDimension: 1920, scalesResolution: false)
       configuration.agentToken = agentToken
       configuration.hostTools = hostTools

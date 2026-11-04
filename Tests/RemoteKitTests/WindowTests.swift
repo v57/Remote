@@ -169,11 +169,11 @@ struct WindowTests {
     let target = try Target()
     let window = try #require(await target.window())
     let host = RemoteHost(
-      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 30),
+      configuration: .init(deviceName: "Test Mac", fps: 30),
       trust: MemoryTrustStore(["loopback-viewer": "Test iPad"]), injector: MacInputInjector(),
       makeSource: { WindowCaptureSource(window: window, placement: .inPlace) })
     let (hostSide, viewerSide) = LoopbackTransport.pair()
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let frames = FrameCounter()
     viewer.onFrame = { frames.add($0) }
     host.accept(hostSide)

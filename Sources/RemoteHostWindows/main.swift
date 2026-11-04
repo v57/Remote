@@ -64,7 +64,7 @@ if let title = value("--window") {
 }
 
 var configuration = RemoteHost.Configuration(
-  deviceName: deviceName, fingerprint: identity.fingerprint, codecs: [.h264], bitrate: bitrate, fps: fps,
+  deviceName: deviceName, codecs: [.h264], bitrate: bitrate, fps: fps,
   maxDimension: maxDimension, scalesResolution: false)
 // Agents connect with the token instead of pairing; host tools let their jobs launch and quit apps (a test VM).
 configuration.agentToken = value("--token") ?? ProcessInfo.processInfo.environment["REMOTE_TOKEN"]

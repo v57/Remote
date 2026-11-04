@@ -33,7 +33,7 @@ enum NativeRemote {
     let (name, port) = (host.hostName, host.port)
     let connection = try WindowsQUIC.connect(host: name, port: port, identity: identity)
     let viewer = RemoteViewer(
-      deviceName: Device.name, connection: connection, trust: knownHosts, maxDimension: maxDimension, window: window,
+      deviceName: Device.name, connection: connection, trust: knownHosts, hostKey: host.id, maxDimension: maxDimension, window: window,
       codecs: MediaFoundationDecoder.codecs,
       makeDecoder: { onFrame, onNeedsKeyframe in
         MediaFoundationDecoder(onFrame: onFrame, onNeedsKeyframe: onNeedsKeyframe)

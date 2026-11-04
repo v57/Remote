@@ -18,7 +18,8 @@ public struct Hello: Sendable, Equatable {
   /// 2: video datagrams with FEC (kind 0x02), LTR acknowledgements, loss reports, link addresses and NACKs.
   /// 3: stream ids (several streams per viewer), viewer stream settings, viewports, window lists and choices.
   /// 4: jobs (the agent tools: exact stills, frame sheets, elements, Ideas/Remote Agents.md) and agent tokens.
-  public static let protocolVersion: UInt16 = 4
+  /// 5: pairing v2 (Ideas/Security/design.md): viewers verify the host, and the agent token never leaves as itself.
+  public static let protocolVersion: UInt16 = 5
 
   public var version: UInt16
   public var role: Role
@@ -33,17 +34,21 @@ public struct Hello: Sendable, Equatable {
   public var streamID: UInt64
   /// The window the viewer wants (0: whatever the host shares).
   public var window: UInt32
-  /// A secret the host was told to accept (its agent token): a viewer that knows it is approved without asking,
-  /// so a rebuilt remote-cli (a new identity each build) runs unattended. Empty: none.
-  public var token: String
+  /// Proof of a secret the host was told to accept (its agent token, `AgentToken.viewerProof`): a viewer that knows
+  /// it is approved without asking, so a rebuilt remote-cli (a new identity each build) runs unattended. The token
+  /// itself never goes out, so a host that doesn't know it learns nothing it can use. Empty: none.
+  public var tokenProof: Data
+  /// The viewer doesn't know this host yet: it won't believe an approval until the user compared the code here too,
+  /// so the host shows the code and waits for `PairingState.viewerConfirmed` before it streams.
+  public var needsCode: Bool
   /// The viewer starts with the video paused (an agent's jobs take their own pictures): the host announces the
   /// stream without capturing it until the viewer shows a viewport. A host that doesn't know it streams as usual.
   public var paused: Bool
 
   public init(
     version: UInt16 = Hello.protocolVersion, role: Role, deviceName: String, codecs: [VideoCodec],
-    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0, token: String = "",
-    paused: Bool = false
+    maxDimension: UInt16 = 2560, maxFPS: UInt8 = 60, streamID: UInt64 = 0, window: UInt32 = 0, tokenProof: Data = Data(),
+    needsCode: Bool = false, paused: Bool = false
   ) {
     self.version = version
     self.role = role
@@ -53,7 +58,8 @@ public struct Hello: Sendable, Equatable {
     self.maxFPS = maxFPS
     self.streamID = streamID
     self.window = window
-    self.token = token
+    self.tokenProof = tokenProof
+    self.needsCode = needsCode
     self.paused = paused
   }
 }
@@ -97,8 +103,12 @@ public struct WindowInfo: Sendable, Equatable, Identifiable {
 public enum PairingState: Sendable, Equatable {
   /// The host hasn't decided yet; both sides show `code` so the user can compare them.
   case pending(code: String)
-  case approved
+  /// The host lets this viewer in. `tokenProof`: the host proves it knows the agent token too
+  /// (`AgentToken.hostProof`), which is as good as the code for a viewer that sent one; empty otherwise.
+  case approved(tokenProof: Data)
   case denied
+  /// Viewer → host: this viewer believes it reached the right host (`Hello.needsCode`), so the stream can start.
+  case viewerConfirmed
 }
 
 public struct StreamInfo: Sendable, Equatable {
@@ -345,6 +355,11 @@ public struct WireWriter {
   }
   public mutating func bool(_ v: Bool) { u8(v ? 1 : 0) }
   public mutating func bytes(_ d: Data) { data.append(d) }
+  /// Bytes with a 16-bit length prefix (nonces, hashes, signatures).
+  public mutating func blob(_ d: Data) {
+    u16(UInt16(min(d.count, Int(UInt16.max))))
+    data.append(d.prefix(Int(UInt16.max)))
+  }
   /// A string with a 32-bit length prefix, for text that can run long (a job's output).
   public mutating func longString(_ s: String) {
     let utf8 = Data(s.utf8)
@@ -400,6 +415,7 @@ public struct WireReader {
   }
   public mutating func bool() throws -> Bool { try u8() != 0 }
   public mutating func bytes(_ n: Int) throws -> Data { try take(n) }
+  public mutating func blob() throws -> Data { Data(try take(Int(try u16()))) }
   public mutating func rest() -> Data { (try? take(remaining)) ?? Data() }
   public mutating func longString() throws -> String {
     let n = Int(try u32())
@@ -431,14 +447,16 @@ extension ControlMessage {
       w.u8(h.maxFPS)
       w.u64(h.streamID)
       w.u32(h.window)
-      w.string(h.token)
-      w.u8(h.paused ? 1 : 0)
+      w.blob(h.tokenProof)
+      w.bool(h.needsCode)
+      w.bool(h.paused)
     case .pairing(let p):
       w.u8(Tag.pairing.rawValue)
       switch p {
       case .pending(let code): w.u8(0); w.string(code)
-      case .approved: w.u8(1)
+      case .approved(let tokenProof): w.u8(1); w.blob(tokenProof)
       case .denied: w.u8(2)
+      case .viewerConfirmed: w.u8(3)
       }
     case .streamStarted(let s):
       w.u8(Tag.streamStarted.rawValue)
@@ -558,13 +576,14 @@ extension ControlMessage {
       self = .hello(
         Hello(
           version: version, role: role, deviceName: name, codecs: codecs, maxDimension: try r.u16(), maxFPS: try r.u8(),
-          streamID: try r.u64(), window: try r.u32(), token: r.remaining >= 2 ? try r.string() : "",
-          paused: r.remaining >= 1 ? try r.u8() != 0 : false))
+          streamID: try r.u64(), window: try r.u32(), tokenProof: try r.blob(), needsCode: try r.bool(),
+          paused: try r.bool()))
     case .pairing:
       switch try r.u8() {
       case 0: self = .pairing(.pending(code: try r.string()))
-      case 1: self = .pairing(.approved)
+      case 1: self = .pairing(.approved(tokenProof: try r.blob()))
       case 2: self = .pairing(.denied)
+      case 3: self = .pairing(.viewerConfirmed)
       default: throw WireError.invalidValue
       }
     case .streamStarted:

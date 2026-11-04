@@ -39,7 +39,7 @@ public enum WindowsQUIC {
     guard let connection = rw_quic_connect(host, port, alpn, identity.certificate, &status) else {
       throw WindowsError.quic(status)
     }
-    return WindowsQUICConnection(connection, isServer: false)
+    return WindowsQUICConnection(connection, isServer: false, localFingerprint: identity.fingerprint)
   }
 }
 
@@ -68,10 +68,12 @@ final class WindowsQUICConnection: Connection, @unchecked Sendable {
   private var sentMagic = false
   private var finished = false
   let maxDatagramSize = 1200
+  let localFingerprint: String
 
-  init(_ connection: OpaquePointer, isServer: Bool) {
+  init(_ connection: OpaquePointer, isServer: Bool, localFingerprint: String) {
     self.connection = connection
     self.isServer = isServer
+    self.localFingerprint = localFingerprint
     // Retained until the connection reports it closed.
     let context = Unmanaged.passRetained(self).toOpaque()
     rw_conn_set_callbacks(
@@ -212,7 +214,7 @@ public final class WindowsQUICListener: Listener, @unchecked Sendable {
   }
 
   fileprivate func accept(_ connection: OpaquePointer) {
-    onConnection?(WindowsQUICConnection(connection, isServer: true))
+    onConnection?(WindowsQUICConnection(connection, isServer: true, localFingerprint: identity.fingerprint))
   }
 
   public func stop() {

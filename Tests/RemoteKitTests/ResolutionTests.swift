@@ -97,11 +97,11 @@ final class SizeProbe: @unchecked Sendable {
     let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
     // Noise no encoder can compress, at 2 Mbps: rate control drops most frames at full size.
     let host = RemoteHost(
-      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", bitrate: 2_000_000, fps: 60),
+      configuration: .init(deviceName: "Test Mac", bitrate: 2_000_000, fps: 60),
       trust: trust, injector: RecordingInjector(),
       makeSource: { SyntheticSource(width: 2560, height: 1600, noise: true) })
     let (hostSide, viewerSide) = LoopbackTransport.pair()
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let sizes = SizeProbe()
     let infos = InfoList()
     viewer.onFrame = { sizes.add($0.width) }

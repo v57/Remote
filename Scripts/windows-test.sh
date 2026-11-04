@@ -33,7 +33,7 @@ echo "starting the test target and the host"
   Start-Sleep 3; Get-Content C:\\dev\\remote-host.log" >/dev/null
 
 echo "driving it from this Mac"
-"$CLI" "$HOST_IP:47990" --timeout 30 --identity windows-test \
+"$CLI" "$HOST_IP:47990" --timeout 30 --identity windows-test --trust-new-host \
   "wait 1" "click 0.5 0.5" "type \"Hello, Привет! ✓ Straße — 中文 😀\"" "key return" "type abc" "key home cmd shift" "key c cmd" "wait 0.3" \
   "key end cmd" "key return" "key v cmd" "rightclick 0.75 0.75" "key escape" "scroll -3" "wait 1.5" \
   "screenshot $OUT/target.png"
@@ -60,7 +60,7 @@ trap 'pkill -f "Remote -RemoteShare test -RemoteAutoApprove YES -RemotePort 4799
 sleep 3
 MAC_IP="$(ifconfig bridge100 | awk '/inet /{print $2; exit}')"
 "$VM" ssh "Stop-Process -Name RemoteViewerWindows -Force -ErrorAction SilentlyContinue
-  & C:\\dev\\SwiftUI\\Windows\\scripts\\run-interactive.ps1 -Command cmd.exe -Arguments '/c set REMOTE_DEBUG=1&& $EXE\\RemoteViewerWindows.exe $MAC_IP:47992 --maximized > C:\\dev\\remote-viewer.log 2>&1' -TimeoutSeconds 3600 -NoWait
+  & C:\\dev\\SwiftUI\\Windows\\scripts\\run-interactive.ps1 -Command cmd.exe -Arguments '/c set REMOTE_DEBUG=1&& $EXE\\RemoteViewerWindows.exe $MAC_IP:47992 --maximized --trust-new-host > C:\\dev\\remote-viewer.log 2>&1' -TimeoutSeconds 3600 -NoWait
   Start-Sleep 6" >/dev/null
 # The middle of the screen is in the maximized viewer's picture.
 "$VM" steps "click:900,560; wait:300; scroll:900,560,2; text:ok✓; keys:^c" >/dev/null

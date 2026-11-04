@@ -8,8 +8,9 @@ import WinSDK
 ///
 ///     RemoteViewerWindows <host>[:port] [--window <id>] [--max-dimension 2560] [--fps 60] [--maximized]
 ///
-/// The host shows a pairing code the first time; approve it there. Its windows (when it lets viewers pick) are in the
-/// Windows menu.
+/// The host shows a pairing code the first time: check it's the same one here and approve it there. Debug builds take
+/// `--trust-new-host` for test hosts, with nobody comparing. Its windows (when it lets viewers pick) are in the Windows
+/// menu.
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 @MainActor func value(_ name: String) -> String? {
@@ -47,10 +48,13 @@ let trust = FileTrustStore(
   url: URL(fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"] ?? NSTemporaryDirectory())
     .appendingPathComponent("v57").appendingPathComponent("Remote").appendingPathComponent("trusted-hosts.json"))
 let viewer = RemoteViewer(
-  deviceName: deviceName, connection: connection, trust: trust,
+  deviceName: deviceName, connection: connection, trust: trust, hostKey: address,
   maxDimension: value("--max-dimension").flatMap { Int($0) } ?? 2560, maxFPS: value("--fps").flatMap { Int($0) } ?? 60,
   window: value("--window").flatMap { UInt32($0) } ?? 0, codecs: MediaFoundationDecoder.codecs,
   makeDecoder: { onFrame, onNeedsKeyframe in MediaFoundationDecoder(onFrame: onFrame, onNeedsKeyframe: onNeedsKeyframe) })
+#if DEBUG
+viewer.acceptsNewHost = arguments.contains("--trust-new-host")
+#endif
 viewer.reconnect = { [hostName, port, identity] in try? WindowsQUIC.connect(host: hostName, port: port, identity: identity) }
 
 let window = ViewerWindow()
@@ -68,7 +72,15 @@ viewer.onStateChange = { [window, viewer, title, address] state in
   print("Remote: \(state)")
   switch state {
   case .connecting: window.setTitle("Remote — connecting to \(address)")
-  case .pairing(let code): window.setTitle("Remote — approve \(deviceName) on the host: code \(code)")
+  case .pairing(let code, hostVerified: false):
+    window.setTitle("Remote — does \(address) show code \(code)?")
+    let question = "This host is new here. Does it show the code \(code)?"
+    Thread.detachNewThread {
+      let answer = MessageBoxW(nil, Array(question.utf16) + [0], Array("Remote".utf16) + [0], UINT(MB_YESNO | MB_ICONQUESTION))
+      if answer == IDYES { viewer.confirmHost() } else { viewer.rejectHost() }
+    }
+  case .pairing(let code, hostVerified: true):
+    window.setTitle("Remote — approve \(deviceName) on the host: code \(code)")
   case .waitingForStream: window.setTitle("Remote — \(address)")
   case .streaming(let info):
     title.lock.withLock { title.name = info.title.isEmpty ? address : info.title }

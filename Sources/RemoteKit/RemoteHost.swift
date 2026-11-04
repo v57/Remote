@@ -16,9 +16,7 @@ public final class RemoteHost: @unchecked Sendable {
     public var maxDimension: Int
     /// Send a smaller picture when the link's bitrate can't carry a sharp full-size one, for the viewer to upscale.
     public var scalesResolution: Bool
-    /// This host's certificate fingerprint, for the pairing code.
-    public var fingerprint: String
-    /// A secret that approves a viewer without asking (`Hello.token`): agents whose identity changes with every
+    /// A secret that approves a viewer without asking (`Hello.tokenProof`): agents whose identity changes with every
     /// build. Nil: every new viewer is asked about.
     public var agentToken: String?
     /// Let viewers' jobs launch and quit apps, read their output and the clipboard (Ideas/Remote Agents.md).
@@ -27,11 +25,10 @@ public final class RemoteHost: @unchecked Sendable {
     public var maxViewers = 4
 
     public init(
-      deviceName: String, fingerprint: String, codecs: [VideoCodec] = [.hevc, .h264], bitrate: Int = 20_000_000,
+      deviceName: String, codecs: [VideoCodec] = [.hevc, .h264], bitrate: Int = 20_000_000,
       fps: Int = 60, maxDimension: Int = 2560, scalesResolution: Bool = true
     ) {
       self.deviceName = deviceName
-      self.fingerprint = fingerprint
       self.codecs = codecs
       self.bitrate = bitrate
       self.fps = fps
@@ -180,6 +177,9 @@ public final class RemoteHost: @unchecked Sendable {
     var peer: PeerIdentity?
     var hello: Hello?
     var approved = false
+    /// The viewer doesn't know this host yet (`Hello.needsCode`) and hasn't said it believes it: no stream until then.
+    var awaitingViewer = false
+    var streamStarted = false
     /// Which of the viewer's streams this is, and whether the host has placed it yet.
     var streamID: UInt64 = 0
     var placed = false
@@ -380,14 +380,21 @@ public final class RemoteHost: @unchecked Sendable {
       // Until the viewer is approved it hears only the pairing answer and has no say over the stream: anyone on the
       // network can open a connection, and the window list names what's open here. It repeats its wishes on approval.
       switch message {
-      case .hello, .ping, .bye: break
+      case .hello, .ping, .bye, .pairing: break
       default: guard isApproved else { return }
       }
       switch message {
+      case .pairing(.viewerConfirmed):
+        lock.withLock { awaitingViewer = false }
+        beginIfReady()
       case .hello(let viewerHello):
         // A viewer that moved links says hello again in case this host had given up on it; this session hadn't.
         if isApproved { return }
         guard viewerHello.role == .viewer, let peer = lock.withLock({ peer }) else { return close() }
+        guard viewerHello.version == Hello.protocolVersion else {
+          send(.bye(reason: "\(host.configuration.deviceName) runs another version of Remote. Update both devices."))
+          return close()
+        }
         if !lock.withLock({ placed }) {
           lock.withLock {
             placed = true
@@ -405,14 +412,22 @@ public final class RemoteHost: @unchecked Sendable {
             return
           }
         }
-        lock.withLock { hello = viewerHello }
-        let tokenMatches =
-          host.configuration.agentToken.map { !$0.isEmpty && $0 == viewerHello.token } ?? false
-        if host.trust.isTrusted(peer.fingerprint) || tokenMatches {
-          if tokenMatches { remoteLog("host", "\(viewerHello.deviceName) knows the agent token: approved") }
+        lock.withLock {
+          hello = viewerHello
+          awaitingViewer = viewerHello.needsCode
+        }
+        let own = connection.localFingerprint
+        let token = host.configuration.agentToken.flatMap { $0.isEmpty ? nil : $0 }
+        if let token,
+          viewerHello.tokenProof == AgentToken.viewerProof(token: token, viewer: peer.fingerprint, host: own)
+        {
+          remoteLog("host", "\(viewerHello.deviceName) knows the agent token: approved")
+          approve(
+            remember: false, tokenProof: AgentToken.hostProof(token: token, viewer: peer.fingerprint, host: own))
+        } else if host.trust.isTrusted(peer.fingerprint), !viewerHello.needsCode {
           approve(remember: false)
         } else {
-          let code = PairingCode.make(host.configuration.fingerprint, peer.fingerprint)
+          let code = PairingCode.make(own, peer.fingerprint)
           send(.pairing(.pending(code: code)))
           host.onStateChange?(.pairing(viewer: viewerHello.deviceName, code: code))
           let request = PairingRequest(deviceName: viewerHello.deviceName, fingerprint: peer.fingerprint, code: code) {
@@ -457,11 +472,22 @@ public final class RemoteHost: @unchecked Sendable {
       }
     }
 
-    func approve(remember: Bool) {
+    func approve(remember: Bool, tokenProof: Data = Data()) {
       guard let peer = lock.withLock({ peer }), let hello = lock.withLock({ hello }) else { return }
       if remember { host.trust.trust(peer.fingerprint, name: hello.deviceName) }
       lock.withLock { approved = true }
-      send(.pairing(.approved))
+      send(.pairing(.approved(tokenProof: tokenProof)))
+      beginIfReady()
+    }
+
+    /// The stream starts once the host approved and the viewer believes the host.
+    private func beginIfReady() {
+      let hello = lock.withLock { () -> Hello? in
+        guard approved, !awaitingViewer, !streamStarted else { return nil }
+        streamStarted = true
+        return self.hello
+      }
+      guard let hello else { return }
       if let links = host.links?(), !links.addresses.isEmpty { send(.links(links)) }
       // Where the viewer may switch it: the mode its input goes in until it does.
       if let mode = currentInputMode { send(.inputMode(mode)) }

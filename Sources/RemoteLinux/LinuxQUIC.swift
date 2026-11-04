@@ -32,7 +32,7 @@ public enum LinuxQUIC {
     guard let connection = rl_quic_connect(host, port, alpn, identity.certificateFile, identity.keyFile, &status) else {
       throw LinuxError.quic(status)
     }
-    return LinuxQUICConnection(connection, isServer: false)
+    return LinuxQUICConnection(connection, isServer: false, localFingerprint: identity.fingerprint)
   }
 }
 
@@ -63,10 +63,12 @@ final class LinuxQUICConnection: Connection, @unchecked Sendable {
   private var sentMagic = false
   private var finished = false
   let maxDatagramSize = 1200
+  let localFingerprint: String
 
-  init(_ connection: OpaquePointer, isServer: Bool) {
+  init(_ connection: OpaquePointer, isServer: Bool, localFingerprint: String) {
     self.connection = connection
     self.isServer = isServer
+    self.localFingerprint = localFingerprint
     // Retained until the connection reports it closed.
     let context = Unmanaged.passRetained(self).toOpaque()
     rl_conn_set_callbacks(
@@ -209,7 +211,7 @@ public final class LinuxQUICListener: Listener, @unchecked Sendable {
   }
 
   fileprivate func accept(_ connection: OpaquePointer) {
-    onConnection?(LinuxQUICConnection(connection, isServer: true))
+    onConnection?(LinuxQUICConnection(connection, isServer: true, localFingerprint: identity.fingerprint))
   }
 
   public func stop() {

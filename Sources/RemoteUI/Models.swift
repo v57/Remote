@@ -86,6 +86,21 @@ public final class ViewerSession: Identifiable {
 
   public func requestWindows() { viewer?.requestWindows() }
 
+  /// The user compared the codes on a new host: the same, or not.
+  public func confirmHost() { viewer?.confirmHost() }
+  public func rejectHost() { viewer?.rejectHost() }
+
+  /// The session stopped because the certificate at this endpoint isn't the pinned one.
+  public var hostKeyChanged: Bool { viewer?.hostKeyChanged ?? false }
+
+  /// The user knows why this host's identity changed: forget its pin and connect again, with a new code to compare.
+  public func forgetHostAndReconnect() {
+    viewer?.forgetHost()
+    close()
+    state = .connecting
+    start()
+  }
+
   /// Shows another of the host's windows in this stream.
   public func selectWindow(_ id: UInt32) {
     presenter.resetZoom()
@@ -108,6 +123,8 @@ public final class ViewerSession: Identifiable {
         maxDimension: UInt16(parts[0]) ?? 0, maxBitrate: UInt32(parts[1]) ?? 0, fps: UInt8(parts[2]) ?? 0,
         codec: parts[3] == "hevc" ? .hevc : parts[3] == "h264" ? .h264 : nil)
     }
+    // A run connected by `RemoteConnect` has nobody to compare a new host's code.
+    if value("RemoteConnect") != nil { viewer?.acceptsNewHost = true }
   }
   #endif
 
@@ -131,7 +148,7 @@ public final class ViewerSession: Identifiable {
       let connection = QUICTransport.connect(to: host.endpoint, identity: identity)
       let viewer = RemoteViewer(
         deviceName: Device.name, connection: connection, trust: DefaultsTrustStore(key: "knownHosts"),
-        maxDimension: Self.maxDimension, window: window)
+        hostKey: host.id, maxDimension: Self.maxDimension, window: window)
       #endif
       let presenter = presenter
       viewer.onFrame = { presenter.present($0) }
@@ -326,7 +343,7 @@ public final class HostController {
         }
       let host = RemoteHost(
         configuration: {
-          var configuration = RemoteHost.Configuration(deviceName: Device.name, fingerprint: identity.fingerprint)
+          var configuration = RemoteHost.Configuration(deviceName: Device.name)
           if let bitrate { configuration.bitrate = bitrate }
           configuration.scalesResolution = scalesResolution
           configuration.agentToken = agentToken

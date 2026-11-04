@@ -29,7 +29,7 @@ enum NativeRemote {
     let (name, port) = (host.hostName, host.port)
     let connection = try LinuxQUIC.connect(host: name, port: port, identity: identity)
     let viewer = RemoteViewer(
-      deviceName: Device.name, connection: connection, trust: knownHosts, maxDimension: maxDimension, window: window,
+      deviceName: Device.name, connection: connection, trust: knownHosts, hostKey: host.id, maxDimension: maxDimension, window: window,
       codecs: FFmpegDecoder.codecs,
       makeDecoder: { onFrame, onNeedsKeyframe in FFmpegDecoder(onFrame: onFrame, onNeedsKeyframe: onNeedsKeyframe) })
     viewer.reconnect = { try? LinuxQUIC.connect(host: name, port: port, identity: identity) }

@@ -19,7 +19,10 @@ let usage = """
     --timeout <s>       how long to wait to connect, for the pairing approval and for each wait (default 30)
     --identity <name>   which of this Mac's remote-cli identities to use (default: default). A host approves an
                         identity once; each new build of remote-cli makes a new one (no keychain prompt)
-    --token <token>     the host's agent token (its -RemoteAgentToken; also $REMOTE_TOKEN): in without pairing
+    --token <token>     the host's agent token (its -RemoteAgentToken; also $REMOTE_TOKEN): in without pairing, and
+                        the host proves it has it too, so no code to compare
+    --trust-new-host    take a host this tool hasn't seen as verified, with nobody comparing its code: only for a test
+                        host you started yourself. It is pinned to this address after that; a changed key stops the run
     --out <dir>         where job results go (default: a new folder in $TMPDIR/remote-cli)
     --sheet             also join the run's shots into one picture, sheet.png (more pages when needed), each
                         labelled with the input before it: one image to read instead of one per step
@@ -100,6 +103,7 @@ struct Options {
   var identity = "default"
   /// The host's agent token (`-RemoteAgentToken`), which lets this build in without pairing.
   var token = ProcessInfo.processInfo.environment["REMOTE_TOKEN"] ?? ""
+  var trustNewHost = false
   var outDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("remote-cli")
     .appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)")
   var commands: [(text: String, command: Command)] = []
@@ -142,6 +146,7 @@ func parseOptions(_ arguments: [String]) throws(Failure) -> Options {
   var timeout = 30.0
   var identity = "default"
   var token: String?
+  var trustNewHost = false
   var out: String?
   var sheet = false
   func value(_ flag: String) throws(Failure) -> String {
@@ -166,6 +171,7 @@ func parseOptions(_ arguments: [String]) throws(Failure) -> Options {
       }
       identity = v
     case "--token": token = try value(arg)
+    case "--trust-new-host": trustNewHost = true
     case "--out": out = try value(arg)
     case "--sheet": sheet = true
     case "--timeout":
@@ -187,6 +193,7 @@ func parseOptions(_ arguments: [String]) throws(Failure) -> Options {
   options.identity = identity
   options.sheet = sheet
   if let token { options.token = token }
+  options.trustNewHost = trustNewHost
   if let out { options.outDirectory = URL(fileURLWithPath: (out as NSString).expandingTildeInPath) }
   if let name { options.name = name }
 

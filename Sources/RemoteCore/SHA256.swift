@@ -3,6 +3,14 @@ import Foundation
 /// SHA-256 in plain Swift, for pairing codes and certificate fingerprints on every platform (CryptoKit is Apple's;
 /// the Windows host needs the same digests to show the same pairing code).
 public enum SHA256Digest {
+  /// HMAC-SHA-256 (RFC 2104).
+  public static func hmac(key: some Sequence<UInt8>, _ message: some Sequence<UInt8>) -> [UInt8] {
+    var block = Array(key)
+    if block.count > 64 { block = hash(block) }
+    block += [UInt8](repeating: 0, count: 64 - block.count)
+    return hash(block.map { $0 ^ 0x5C } + hash(block.map { $0 ^ 0x36 } + Array(message)))
+  }
+
   private static let k: [UInt32] = [
     0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
     0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,

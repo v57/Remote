@@ -6,9 +6,9 @@ import RemoteCore
 public enum LoopbackTransport {
   public static func pair(
     datagramLoss: Double = 0, hostName: String = "host", viewerName: String = "viewer",
-    viewerFingerprint: String = "loopback-viewer"
+    viewerFingerprint: String = "loopback-viewer", hostFingerprint: String = "loopback-host"
   ) -> (host: any Connection, viewer: any Connection) {
-    let host = LoopbackConnection(identity: PeerIdentity(fingerprint: "loopback-host", name: hostName), loss: datagramLoss)
+    let host = LoopbackConnection(identity: PeerIdentity(fingerprint: hostFingerprint, name: hostName), loss: datagramLoss)
     let viewer = LoopbackConnection(
       identity: PeerIdentity(fingerprint: viewerFingerprint, name: viewerName), loss: datagramLoss)
     host.peer = viewer
@@ -40,6 +40,7 @@ final class LoopbackConnection: Connection, @unchecked Sendable {
   private var pending: [ConnectionEvent] = []
   private var closed = false
   let maxDatagramSize = 1200
+  var localFingerprint: String { identity.fingerprint }
 
   init(identity: PeerIdentity, loss: Double) {
     self.identity = identity

@@ -6,8 +6,10 @@ import RemoteCore
 public final class RemoteViewer: @unchecked Sendable {
   public enum State: Sendable, Equatable {
     case connecting
-    /// The host hasn't approved this device yet; show `code` next to the host's.
-    case pairing(code: String)
+    /// Comparing `code` with the one the host shows. `hostVerified` false: this host is new to this device, so the
+    /// user has to say the codes match here too (`confirmHost`, or `rejectHost`) before anything from it counts.
+    /// True: only the host's approval is missing.
+    case pairing(code: String, hostVerified: Bool)
     case waitingForStream
     case streaming(StreamInfo)
     case closed(reason: String?)
@@ -54,6 +56,20 @@ public final class RemoteViewer: @unchecked Sendable {
   private var receiveTime: UInt64 = 0
   private var transitMinima: [Int64] = []
   private let trust: any TrustStore
+  /// The host's endpoint or device, which its pin is kept under.
+  public let hostKey: String
+  /// Whether the certificate that answered is the host the user means: its pin matched, the user compared the code,
+  /// or the host proved it knows the agent token. Until then nothing it sends counts, whatever it says.
+  private var hostVerified = false
+  private var hostApproved = false
+  /// The latest hello said `needsCode`, so the host waits to hear when this device believes it.
+  private var helloNeededCode = false
+  private var pairingCode: String?
+  /// Why the session stopped: the certificate at this endpoint isn't the pinned one (`forgetHost` starts over).
+  public private(set) var hostKeyChanged = false
+  /// Takes a new host's code as confirmed, with nobody comparing it: only for test hosts and scripted runs, where a
+  /// person chose this. Set before `start`.
+  public var acceptsNewHost = false
   private let assembler = FrameAssembler()
   private var decoder: (any VideoDecoder)!
   private let lock = NSLock()
@@ -86,7 +102,7 @@ public final class RemoteViewer: @unchecked Sendable {
   /// A job's output files arriving in pieces, and its result (`runJob`).
   public var onJobData: (@Sendable (JobData) -> Void)?
   public var onJobResult: (@Sendable (JobResult) -> Void)?
-  /// The host's agent token, for an approval without asking (`Hello.token`).
+  /// The host's agent token, for an approval without asking (`Hello.tokenProof`). It never leaves this device.
   public var token = ""
 
   /// This stream among the viewer's streams to the host, and what it asks for.
@@ -96,9 +112,10 @@ public final class RemoteViewer: @unchecked Sendable {
   private var viewport = NormalizedRect.full
   private var inputMode: InputMode?
 
-  /// `window` asks for that window from a host that lets viewers choose (0: what it shares).
+  /// `window` asks for that window from a host that lets viewers choose (0: what it shares). `hostKey` names the
+  /// endpoint or device the connection was made to, which `trust` pins to the certificate that answers.
   public init(
-    deviceName: String, connection: any Connection, trust: any TrustStore, maxDimension: Int = 2560,
+    deviceName: String, connection: any Connection, trust: any TrustStore, hostKey: String = "", maxDimension: Int = 2560,
     maxFPS: Int = 60, window: UInt32 = 0, codecs: [VideoCodec] = [.hevc, .h264],
     makeDecoder: DecoderFactory = RemoteViewer.platformDecoder
   ) {
@@ -107,6 +124,7 @@ public final class RemoteViewer: @unchecked Sendable {
     self.deviceName = deviceName
     self.connection = connection
     self.trust = trust
+    self.hostKey = hostKey
     self.maxDimension = maxDimension
     self.maxFPS = maxFPS
     decoder = makeDecoder(
@@ -140,6 +158,46 @@ public final class RemoteViewer: @unchecked Sendable {
   private static let linkIDs = NSLock()
   nonisolated(unsafe) private static var lastLinkID = 0
   private static func nextLinkID() -> Int { linkIDs.withLock { lastLinkID += 1; return lastLinkID } }
+
+  /// The user says the host shows the same code: pins it to this endpoint, and the session goes on once the host
+  /// approves too.
+  public func confirmHost() {
+    guard let host = lock.withLock({ host }), lock.withLock({ !hostVerified && pairingCode != nil }) else { return }
+    trust.pin(host: host.fingerprint, name: host.name, at: hostKey)
+    verified()
+  }
+
+  /// The user says the codes differ: someone else may have answered, so the session ends here.
+  public func rejectHost() {
+    set(.closed(reason: "The codes didn't match, so this may not be the device you meant."))
+    close()
+  }
+
+  /// Forgets the host pinned to this endpoint, for the next connection to start over with a code.
+  public func forgetHost() { trust.forgetHost(at: hostKey) }
+
+  /// This device now believes the host.
+  private func verified() {
+    let (tellHost, code) = lock.withLock { () -> (Bool, String?) in
+      hostVerified = true
+      return (helloNeededCode, pairingCode)
+    }
+    if tellHost { sendMessage(.pairing(.viewerConfirmed)) }
+    if lock.withLock({ hostApproved }) {
+      startSession()
+    } else if let code {
+      set(.pairing(code: code, hostVerified: true))
+    }
+  }
+
+  /// A new session on the host (also one that started over after a reconnect) gets this stream's wishes again.
+  private func startSession() {
+    let (settings, viewport, inputMode) = lock.withLock { (settings, viewport, inputMode) }
+    if settings != .automatic { sendMessage(.streamSettings(settings)) }
+    if !viewport.isFull { sendMessage(.viewport(viewport)) }
+    if let inputMode { sendMessage(.inputMode(inputMode)) }
+    set(.waitingForStream)
+  }
 
   public func send(_ event: InputEvent) {
     guard case .streaming = lock.withLock({ state }) else { return }
@@ -271,12 +329,33 @@ public final class RemoteViewer: @unchecked Sendable {
     switch event {
     case .ready(let identity):
       lock.withLock { host = identity }
+      switch trust.check(host: identity.fingerprint, at: hostKey) {
+      case .verified:
+        trust.pin(host: identity.fingerprint, name: identity.name, at: hostKey)
+        lock.withLock { hostVerified = true }
+      case .new:
+        break
+      case .changed:
+        // Before anything goes out: whoever answered gets no hello, no name and no proof of a token.
+        remoteLog("viewer", "the certificate at \(hostKey) isn't the pinned one")
+        lock.withLock { hostKeyChanged = true }
+        lock.withLock { connection }.close()
+        pingTimer?.cancel()
+        decoder.invalidate()
+        return set(
+          .closed(
+            reason:
+              "This host's identity changed since you last connected, so nothing was sent to it. It may have been reinstalled, or someone else may be answering in its place. Connect again only if you know why it changed."
+          ))
+      }
       sendHello()
       startPings()
     case .message(let data):
       guard let message = try? ControlMessage(decoding: data) else { return }
       handle(message)
     case .datagram(let data):
+      // No picture from a host this device hasn't verified: it could draw anything, such as a fake desktop.
+      guard lock.withLock({ hostVerified && hostApproved }) else { return }
       let start = remoteDebug ? Clock.now() : 0
       assembler.receive(data)
       let spent = remoteDebug ? Clock.now() - start : 0
@@ -294,19 +373,33 @@ public final class RemoteViewer: @unchecked Sendable {
   }
 
   private func handle(_ message: ControlMessage) {
+    // Nothing from a host this device hasn't verified or that hasn't approved it yet, beyond the pairing itself.
     switch message {
-    case .pairing(.pending(let code)):
-      set(.pairing(code: code))
-    case .pairing(.approved):
-      if let host = lock.withLock({ host }) { trust.trust(host.fingerprint, name: host.name) }
-      // A new session on the host (also one that started over after a reconnect) gets this stream's wishes again.
-      let (settings, viewport, inputMode) = lock.withLock { (settings, viewport, inputMode) }
-      if settings != .automatic { sendMessage(.streamSettings(settings)) }
-      if !viewport.isFull { sendMessage(.viewport(viewport)) }
-      if let inputMode { sendMessage(.inputMode(inputMode)) }
-      set(.waitingForStream)
+    case .pairing, .pong, .bye: break
+    default: guard lock.withLock({ hostVerified && hostApproved }) else { return }
+    }
+    switch message {
+    case .pairing(.pending):
+      // This side works the code out for itself: a code the host only says proves nothing.
+      guard let host = lock.withLock({ host }) else { return }
+      let code = PairingCode.make(currentLink.localFingerprint, host.fingerprint)
+      let isVerified = lock.withLock { () -> Bool in
+        pairingCode = code
+        return hostVerified
+      }
+      set(.pairing(code: code, hostVerified: isVerified))
+      if !isVerified, acceptsNewHost { confirmHost() }
+    case .pairing(.approved(let proof)):
+      lock.withLock { hostApproved = true }
+      if lock.withLock({ hostVerified }) {
+        startSession()
+      } else if provesToken(proof) {
+        verified()
+      }
     case .pairing(.denied):
       set(.closed(reason: "The host declined this device."))
+    case .pairing(.viewerConfirmed):
+      break
     case .streamStarted(let info):
       // A new size, codec, frame rate or window carries on: the host's frame numbers continue across its encoders,
       // and the new picture's keyframe (which may already be here) brings its parameter sets.
@@ -337,12 +430,26 @@ public final class RemoteViewer: @unchecked Sendable {
   }
 
   private func sendHello() {
+    let link = currentLink
+    let (hostFingerprint, needsCode) = lock.withLock { () -> (String, Bool) in
+      helloNeededCode = !hostVerified
+      return (host?.fingerprint ?? "", !hostVerified)
+    }
+    let proof =
+      token.isEmpty
+      ? Data() : AgentToken.viewerProof(token: token, viewer: link.localFingerprint, host: hostFingerprint)
     sendMessage(
       .hello(
         Hello(
           role: .viewer, deviceName: deviceName, codecs: codecs, maxDimension: UInt16(maxDimension),
-          maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window }, token: token,
-          paused: lock.withLock { viewport.isEmpty })))
+          maxFPS: UInt8(maxFPS), streamID: streamID, window: lock.withLock { window }, tokenProof: proof,
+          needsCode: needsCode, paused: lock.withLock { viewport.isEmpty })))
+  }
+
+  /// The host showed it knows the agent token this viewer holds.
+  private func provesToken(_ proof: Data) -> Bool {
+    guard !token.isEmpty, let host = lock.withLock({ host }) else { return false }
+    return proof == AgentToken.hostProof(token: token, viewer: currentLink.localFingerprint, host: host.fingerprint)
   }
 
   /// Asks the host to run a job (one command line of RemoteInspect's job language); the answer comes to
@@ -462,6 +569,8 @@ public final class RemoteViewer: @unchecked Sendable {
 
   private func set(_ new: State) {
     let changed = lock.withLock { () -> Bool in
+      // The first reason stays: a link closing after a goodbye reports none.
+      if case .closed = state { return false }
       guard state != new else { return false }
       state = new
       return true

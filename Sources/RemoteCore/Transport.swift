@@ -29,6 +29,8 @@ public protocol Connection: AnyObject, Sendable {
   func sendDatagram(_ data: Data)
   /// The largest datagram payload that's safe to send.
   var maxDatagramSize: Int { get }
+  /// This side's own certificate fingerprint: what the peer sees as `PeerIdentity.fingerprint`.
+  var localFingerprint: String { get }
   func close()
 }
 

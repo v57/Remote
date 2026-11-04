@@ -42,7 +42,7 @@ public struct SessionView: View {
             .padding(KitMetrics.gutter)
         }
       } else {
-        SessionStatus(state: session.state, hostName: session.host.name)
+        SessionStatus(session: session)
       }
     }
     #if os(macOS) || os(Linux) || os(Windows)
@@ -222,15 +222,25 @@ struct WindowsSheet: View {
 /// The session's state until frames arrive, on a card over the picture: connecting, the pairing code to compare,
 /// starting, or why it closed.
 struct SessionStatus: View {
-  let state: RemoteViewer.State
-  let hostName: String
+  let session: ViewerSession
 
   var body: some View {
+    let hostName = session.host.name
     Group {
-      switch state {
+      switch session.state {
       case .connecting:
         EmptyState(systemImage: "display", title: "Connecting to \(hostName)…", status: .working)
-      case .pairing(let code):
+      case .pairing(let code, hostVerified: false):
+        EmptyState(
+          systemImage: "checkmark.shield", title: "Is this \(hostName)?",
+          message: "This device hasn't connected to it before. Check that it shows the same code."
+        ) {
+          KitSafetyCode(code, groupSize: 3, columns: 2)
+        } actions: {
+          Button("Doesn't Match", role: .destructive) { session.rejectHost() }.buttonStyle(.kit)
+          Button("Same Code") { session.confirmHost() }.buttonStyle(.kitPrimary)
+        }
+      case .pairing(let code, hostVerified: true):
         EmptyState(
           systemImage: "checkmark.shield", title: "Approve this device on \(hostName)",
           message: "Check that it shows the same code.", status: .working
@@ -240,7 +250,19 @@ struct SessionStatus: View {
       case .waitingForStream, .streaming:
         EmptyState(systemImage: "display", title: "Starting the stream…", status: .working)
       case .closed(let reason):
-        EmptyState(systemImage: "display", title: "Disconnected", message: reason, status: .failed(reason))
+        if session.hostKeyChanged {
+          EmptyState(
+            systemImage: "exclamationmark.shield", title: "\(hostName) isn't the device you connected to before",
+            message: reason
+          ) {
+            EmptyView()
+          } actions: {
+            Button("Forget This Host and Connect", role: .destructive) { session.forgetHostAndReconnect() }
+              .buttonStyle(.kit)
+          }
+        } else {
+          EmptyState(systemImage: "display", title: "Disconnected", message: reason, status: .failed(reason))
+        }
       }
     }
     .fixedSize(horizontal: false, vertical: true)

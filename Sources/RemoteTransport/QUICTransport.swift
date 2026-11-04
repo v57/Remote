@@ -68,6 +68,7 @@ final class QUICConnection: Connection, @unchecked Sendable {
   private var clientEndpoint: NWEndpoint?
 
   let maxDatagramSize = 1200
+  var localFingerprint: String { identity.fingerprint }
 
   init(client endpoint: NWEndpoint, identity: DeviceIdentity) {
     self.identity = identity

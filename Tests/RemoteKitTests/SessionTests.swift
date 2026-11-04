@@ -25,7 +25,7 @@ final class ViewerProbe: @unchecked Sendable {
     viewer.onStateChange = { [self] state in
       lock.withLock {
         states.append(state)
-        if case .pairing(let code) = state { pairingCodes.append(code) }
+        if case .pairing(let code, _) = state { pairingCodes.append(code) }
       }
     }
     viewer.onFrame = { [self] frame in
@@ -40,6 +40,8 @@ final class ViewerProbe: @unchecked Sendable {
 
   var frames: [UInt32] { lock.withLock { frameNumbers } }
   var streaming: Bool { lock.withLock { states.contains { if case .streaming = $0 { true } else { false } } } }
+  var closed: Bool { lock.withLock { states.contains { if case .closed = $0 { true } else { false } } } }
+  var last: RemoteViewer.State? { lock.withLock { states.last } }
 }
 
 final class StatsProbe: @unchecked Sendable {
@@ -56,6 +58,9 @@ final class Counter: @unchecked Sendable {
   var value: Int { lock.withLock { count } }
 }
 
+/// A viewer's store that knows the loopback host, as after pairing with it once.
+func knownHost() -> MemoryTrustStore { MemoryTrustStore(["loopback-host": "Test Mac"]) }
+
 func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
   let deadline = Date().addingTimeInterval(timeout)
   while Date() < deadline {
@@ -66,9 +71,9 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
 }
 
 @Suite(.serialized) struct SessionTests {
-  func makeHost(trust: TrustStore, injector: RecordingInjector, fingerprint: String = "loopback-host") -> RemoteHost {
+  func makeHost(trust: TrustStore, injector: RecordingInjector) -> RemoteHost {
     RemoteHost(
-      configuration: .init(deviceName: "Test Mac", fingerprint: fingerprint, fps: 60),
+      configuration: .init(deviceName: "Test Mac", fps: 60),
       trust: trust, injector: injector, makeSource: { SyntheticSource(width: 640, height: 360) })
   }
 
@@ -78,7 +83,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let requests = PairingRequests()
     host.onPairingRequest = { requests.add($0) }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let probe = ViewerProbe()
     probe.attach(viewer)
     host.accept(hostSide)
@@ -110,7 +115,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let requests = PairingRequests()
     host.onPairingRequest = { requests.add($0) }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let probe = ViewerProbe()
     probe.attach(viewer)
     host.accept(hostSide)
@@ -124,7 +129,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
     let host = makeHost(trust: trust, injector: RecordingInjector())
     let (hostSide, viewerSide) = LoopbackTransport.pair(datagramLoss: 0.02)
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let probe = ViewerProbe()
     probe.attach(viewer)
     host.accept(hostSide)
@@ -138,7 +143,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
     let host = makeHost(trust: trust, injector: RecordingInjector())
     let (hostSide, viewerSide) = LoopbackTransport.pair(datagramLoss: 0.05)
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let probe = ViewerProbe()
     probe.attach(viewer)
     let stats = StatsProbe()
@@ -157,7 +162,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
     let sources = Counter()
     let host = RemoteHost(
-      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60),
+      configuration: .init(deviceName: "Test Mac", fps: 60),
       trust: trust, injector: RecordingInjector(),
       makeSource: {
         sources.increment()
@@ -165,7 +170,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
       })
     host.links = { HostLinks(port: 1, addresses: ["fe80::1"]) }
     let (wifiHost, wifiViewer) = LoopbackTransport.pair()
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: wifiViewer, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: wifiViewer, trust: knownHost())
     let probe = ViewerProbe()
     probe.attach(viewer)
     let links = Counter()
@@ -193,7 +198,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
     let host = makeHost(trust: trust, injector: RecordingInjector())
     let (hostSide, viewerSide) = LoopbackTransport.pair(datagramLoss: 0.3)
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     let probe = ViewerProbe()
     probe.attach(viewer)
     let stats = StatsProbe()
@@ -213,14 +218,14 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let trust = MemoryTrustStore(["loopback-viewer": "Test iPad"])
     let sources = Counter()
     let host = RemoteHost(
-      configuration: .init(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60),
+      configuration: .init(deviceName: "Test Mac", fps: 60),
       trust: trust, injector: RecordingInjector(),
       makeSource: {
         sources.increment()
         return SyntheticSource(width: 640, height: 360)
       })
     let (hostSide, viewerSide) = LoopbackTransport.pair()
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: viewerSide, trust: knownHost())
     viewer.reconnect = {
       let (h, v) = LoopbackTransport.pair()
       host.accept(h)
@@ -258,7 +263,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     let host = makeHost(trust: MemoryTrustStore(), injector: RecordingInjector())
     host.onPairingRequest = { $0.deny() }
     let (hostSide, viewerSide) = LoopbackTransport.pair()
-    let viewer = RemoteViewer(deviceName: "Stranger", connection: viewerSide, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(deviceName: "Stranger", connection: viewerSide, trust: knownHost())
     let probe = ViewerProbe()
     probe.attach(viewer)
     host.accept(hostSide)
@@ -279,8 +284,7 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
     #expect(hostIdentity.fingerprint != viewerIdentity.fingerprint)
 
     let host = makeHost(
-      trust: MemoryTrustStore([viewerIdentity.fingerprint: "Test iPad"]), injector: RecordingInjector(),
-      fingerprint: hostIdentity.fingerprint)
+      trust: MemoryTrustStore([viewerIdentity.fingerprint: "Test iPad"]), injector: RecordingInjector())
     let listener = QUICListener(identity: hostIdentity, serviceName: nil)
     try listener.start { host.accept($0) }
     #expect(await waitUntil { listener.port != nil })
@@ -288,7 +292,8 @@ func waitUntil(_ timeout: Double = 10, _ condition: () -> Bool) async -> Bool {
 
     let connection = QUICTransport.connect(
       to: .hostPort(host: NWEndpoint.Host(ProcessInfo.processInfo.environment["REMOTE_TEST_HOST"] ?? "127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!), identity: viewerIdentity)
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: connection, trust: MemoryTrustStore())
+    let viewer = RemoteViewer(
+      deviceName: "Test iPad", connection: connection, trust: MemoryTrustStore([hostIdentity.fingerprint: "Test Mac"]))
     let probe = ViewerProbe()
     probe.attach(viewer)
     viewer.start()
@@ -314,7 +319,7 @@ final class PairingRequests: @unchecked Sendable {
     defer { DeviceIdentity.delete(label: label) }
     let identity = try DeviceIdentity.loadOrCreate(label: label, name: "Test host")
     let host = RemoteHost(
-      configuration: .init(deviceName: "Test host", fingerprint: identity.fingerprint, fps: 30),
+      configuration: .init(deviceName: "Test host", fps: 30),
       trust: MemoryTrustStore(), injector: RecordingInjector(), makeSource: { SyntheticSource() })
     host.onPairingRequest = { $0.approve() }
     host.onStateChange = { print("SERVE state:", $0) }
@@ -348,7 +353,7 @@ final class PairingRequests: @unchecked Sendable {
 
   /// A host whose viewer may pick window 1 (640×360) or 2 (320×240); the default is window 0 (640×360).
   func makeHost(sources: Sources, maxViewers: Int = 4) -> RemoteHost {
-    var configuration = RemoteHost.Configuration(deviceName: "Test Mac", fingerprint: "loopback-host", fps: 60)
+    var configuration = RemoteHost.Configuration(deviceName: "Test Mac", fps: 60)
     configuration.maxViewers = maxViewers
     let host = RemoteHost(
       configuration: configuration,
@@ -378,7 +383,7 @@ final class PairingRequests: @unchecked Sendable {
     -> (RemoteViewer, ViewerProbe)
   {
     let (h, v) = LoopbackTransport.pair(viewerFingerprint: fingerprint)
-    let viewer = RemoteViewer(deviceName: "Test iPad", connection: v, trust: MemoryTrustStore(), window: window)
+    let viewer = RemoteViewer(deviceName: "Test iPad", connection: v, trust: knownHost(), window: window)
     let probe = ViewerProbe()
     probe.attach(viewer)
     host.accept(h)
