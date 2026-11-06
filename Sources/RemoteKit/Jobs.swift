@@ -226,8 +226,8 @@ final class JobRunner: @unchecked Sendable {
 
   private static func needsElements(_ action: InputAction) -> Bool {
     switch action {
-    case .click(_, _, let p), .move(let p): needsElements(p)
-    case .drag(let a, let b): needsElements(a) || needsElements(b)
+    case .click(_, _, let p, _), .move(let p, _): needsElements(p)
+    case .drag(let a, let b, _): needsElements(a) || needsElements(b)
     case .scroll(_, _, let p): needsElements(p)
     case .key, .type: false
     }
@@ -236,11 +236,42 @@ final class JobRunner: @unchecked Sendable {
   // MARK: Input
 
   /// Posts `action` with the timing remote-cli uses; returns its line and when it took effect (a click's release,
-  /// a key's press).
+  /// a key's press). A pointer command's modifier keys go down before it and up after it, as on a keyboard, so the
+  /// host's injector posts the pointer's events with their flags.
   private func post(_ action: InputAction, session: any JobSession, source: any CaptureSource) async throws -> (
     String, UInt64
   ) {
+    let held = action.heldModifiers
+    guard !held.isEmpty else { return try await postAction(action, session: session, source: source) }
     try Self.require(session.jobGrant.input, "this device may not control \(source.name)")
+    var flags: KeyModifiers = []
+    for m in held {
+      flags.insert(m.flag)
+      session.jobInject(.key(usage: m.usage, down: true, modifiers: flags))
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    func release() async {
+      for m in held.reversed() {
+        try? await Task.sleep(for: .milliseconds(10))
+        flags.remove(m.flag)
+        session.jobInject(.key(usage: m.usage, down: false, modifiers: flags))
+      }
+    }
+    do {
+      let result = try await postAction(action, session: session, source: source)
+      await release()
+      return result
+    } catch {
+      await release()
+      throw error
+    }
+  }
+
+  private func postAction(_ action: InputAction, session: any JobSession, source: any CaptureSource) async throws -> (
+    String, UInt64
+  ) {
+    try Self.require(session.jobGrant.input, "this device may not control \(source.name)")
+    let held = action.heldModifiers.map { " " + $0.name }.joined()
     let space = try self.space(source, elements: Self.needsElements(action))
     func fraction(_ p: PointSpec) throws -> (Float, Float, String) {
       let r = try p.resolve(in: space)
@@ -254,7 +285,7 @@ final class JobRunner: @unchecked Sendable {
     }
     let size = "(content \(fmt(space.width))x\(fmt(space.height)) pt)"
     switch action {
-    case .click(let button, let clicks, let point):
+    case .click(let button, let clicks, let point, _):
       let (x, y, text) = try fraction(point)
       inject(.pointerMove(x: x, y: y))
       try await pause(20)
@@ -266,13 +297,13 @@ final class JobRunner: @unchecked Sendable {
         inject(.pointerButton(button, down: false, x: x, y: y, clicks: UInt8(n)))
         if n < clicks { try await pause(60) }
       }
-      return ("ok \(action.verb) → \(text) \(size)", effect)
-    case .move(let point):
+      return ("ok \(action.verb)\(held) → \(text) \(size)", effect)
+    case .move(let point, _):
       let (x, y, text) = try fraction(point)
       let t = Clock.now()
       inject(.pointerMove(x: x, y: y))
-      return ("ok move → \(text) \(size)", t)
-    case .drag(let a, let b):
+      return ("ok move\(held) → \(text) \(size)", t)
+    case .drag(let a, let b, _):
       let (ax, ay, at) = try fraction(a)
       let (bx, by, bt) = try fraction(b)
       inject(.pointerMove(x: ax, y: ay))
@@ -286,7 +317,7 @@ final class JobRunner: @unchecked Sendable {
         try await pause(20)
       }
       inject(.pointerButton(.left, down: false, x: bx, y: by, clicks: 1))
-      return ("ok drag \(at) → \(bt) \(size)", t)
+      return ("ok drag\(held) \(at) → \(bt) \(size)", t)
     case .scroll(let dy, let dx, let at):
       var where_ = ""
       if let at {

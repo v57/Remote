@@ -157,6 +157,7 @@ targets += [
       .target(name: "RemoteInspect", condition: .when(platforms: [.macOS])),
     ],
     swiftSettings: library),
+  .testTarget(name: "RemoteCLITests", dependencies: ["RemoteCLI", "RemoteInspect"], swiftSettings: library),
   .testTarget(
     name: "RemoteKitTests",
     dependencies: ["RemoteKit", "RemoteTransport", "RemoteCodec", "RemoteCapture", "RemoteInput", "RemoteTestTarget"],

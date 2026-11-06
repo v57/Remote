@@ -157,6 +157,66 @@ struct WindowTests {
     print("target log:", lines)
   }
 
+  /// Modifier keys held around a click (remote-cli's `click x y option`) reach the app with it: in a raw click's
+  /// flags (a view that takes the first mouse), and in the app's current event when a background app's button is
+  /// pressed through Accessibility, which is where SwiftUI and ComponentKit read an ⌥-click. A click after the keys
+  /// are up has none.
+  @Test(arguments: [[], ["button"]])
+  func modifierKeysReachClicks(mode: [String]) async throws {
+    let front = NSWorkspace.shared.frontmostApplication
+    let target = try Target(mode)
+    let window = try #require(await target.window())
+    #expect(await waitUntil { target.lines.contains { $0.hasPrefix("ready") } })
+    // A target that activated itself at launch (macOS 27 does, despite open -g) gives the focus back, so its
+    // button is in an app that isn't active, as the user's other apps are.
+    if let pid = target.pid, NSRunningApplication(processIdentifier: pid)?.isActive == true {
+      front?.activate()
+      _ = await waitUntil(3) { NSRunningApplication(processIdentifier: pid)?.isActive == false }
+    }
+    let activations = target.lines.filter { $0 == "activated" }.count
+    let geometry = CaptureGeometry(
+      x: window.frame.minX, y: window.frame.minY, width: window.frame.width, height: window.frame.height,
+      displayID: CGMainDisplayID(), processID: window.processID, windowID: window.id)
+    let injector = WindowInjector()
+    let prefix = mode.isEmpty ? "down" : "button"
+    func click(holding modifiers: [(KeyModifiers, UInt16)]) async {
+      var flags: KeyModifiers = []
+      for (flag, usage) in modifiers {
+        flags.insert(flag)
+        injector.inject(.key(usage: usage, down: true, modifiers: flags), into: geometry)
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+      injector.inject(.pointerMove(x: 0.5, y: 0.5), into: geometry)
+      try? await Task.sleep(for: .milliseconds(20))
+      injector.inject(.pointerButton(.left, down: true, x: 0.5, y: 0.5, clicks: 1), into: geometry)
+      try? await Task.sleep(for: .milliseconds(30))
+      injector.inject(.pointerButton(.left, down: false, x: 0.5, y: 0.5, clicks: 1), into: geometry)
+      for (flag, usage) in modifiers.reversed() {
+        try? await Task.sleep(for: .milliseconds(10))
+        flags.remove(flag)
+        injector.inject(.key(usage: usage, down: false, modifiers: flags), into: geometry)
+      }
+    }
+    func presses() -> [String] { target.lines.filter { $0.hasPrefix(prefix + " ") } }
+
+    await click(holding: [(.option, 0xE2)])
+    #expect(await waitUntil(3) { presses().count == 1 })
+    await click(holding: [(.command, 0xE3), (.shift, 0xE1)])
+    #expect(await waitUntil(3) { presses().count == 2 })
+    await click(holding: [])
+    #expect(await waitUntil(3) { presses().count == 3 })
+    let lines = presses()
+    print("target log:", target.lines)
+    #expect(lines.count == 3)
+    if lines.count == 3 {
+      #expect(lines[0].hasSuffix("mods=option"))
+      #expect(lines[1].hasSuffix("mods=cmd,shift"))
+      #expect(lines[2].hasSuffix("mods="))
+    }
+    #expect(target.lines.filter { $0 == "activated" }.count == activations)
+    #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == front?.processIdentifier)
+  }
+
   @Test func capturesWindowInPlace() async throws {
     let target = try Target()
     let window = try #require(await target.window())

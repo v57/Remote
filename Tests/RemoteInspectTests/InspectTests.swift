@@ -77,6 +77,50 @@ func area(_ text: String, _ space: Space) throws -> PointRect? {
     }
     #expect(chord.usage == 0x1D && chord.modifiers.map(\.name) == ["cmd", "shift"])
   }
+
+  /// Pointer commands end with the modifier keys they hold: `click "Folder" option`, `drag 0.1 0.1 to 0.5 0.5 cmd+shift`.
+  @Test func pointerCommandsTakeModifiers() throws {
+    guard case .input(.click(.left, 1, .element("Folder", nil, nil), let held)) = try Job.parse("click \"Folder\" option")
+    else {
+      Issue.record("not a click on an element")
+      return
+    }
+    #expect(held.map(\.flag) == [.option] && held.map(\.usage) == [0xE2])
+    guard case .input(.click(.left, 1, .element("@3", _, _), let edges)) = try Job.parse("click @3 left+8 alt ctrl")
+    else {
+      Issue.record("not a click with an edge")
+      return
+    }
+    #expect(edges.map(\.flag) == [.option, .control])
+    guard case .input(.click(.right, 1, .axes, let cmd)) = try Job.parse("rightclick right-20 bottom-20 cmd") else {
+      Issue.record("not a right click")
+      return
+    }
+    #expect(cmd.map(\.name) == ["cmd"])
+    guard case .input(.click(.left, 2, _, let doubled)) = try Job.parse("doubleclick 0.5 0.5 shift shift") else {
+      Issue.record("not a double click")
+      return
+    }
+    #expect(doubled.map(\.flag) == [.shift])
+    guard case .input(.drag(_, _, let dragged)) = try Job.parse("drag 0.1 0.1 to 0.5 0.5 cmd+shift") else {
+      Issue.record("not a drag")
+      return
+    }
+    #expect(dragged.map(\.flag) == [.command, .shift])
+    guard case .input(.move(_, let moved)) = try Job.parse("move \"Row\" option") else {
+      Issue.record("not a move")
+      return
+    }
+    #expect(moved.map(\.flag) == [.option])
+    guard case .input(let plain) = try Job.parse("click \"Save\"") else {
+      Issue.record("not a click")
+      return
+    }
+    #expect(plain.heldModifiers.isEmpty)
+    #expect(throws: InspectError.self) { try Job.parse("click \"Save\" a") }
+    #expect(throws: InspectError.self) { try Job.parse("click \"Save\" option \"Other\"") }
+    #expect(throws: InspectError.self) { try Job.parse("click 0.5 0.5 return") }
+  }
 }
 
 @Suite struct PictureTests {

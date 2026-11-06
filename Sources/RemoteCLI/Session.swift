@@ -247,6 +247,27 @@ final class Session: @unchecked Sendable {
 
   private static func pause(_ ms: Double) { Thread.sleep(forTimeInterval: ms / 1000) }
 
+  /// Runs `body` with the modifier keys held, as a keyboard sends them: each down in order, then up in reverse. The
+  /// host keeps them and posts the pointer's events with their flags.
+  private func holding(_ modifiers: [KeyChord.Modifier], _ body: () -> Void) {
+    var flags: KeyModifiers = []
+    for modifier in modifiers {
+      flags.insert(modifier.flag)
+      send(.key(usage: modifier.usage, down: true, modifiers: flags))
+      Self.pause(10)
+    }
+    body()
+    for modifier in modifiers.reversed() {
+      Self.pause(10)
+      flags.remove(modifier.flag)
+      send(.key(usage: modifier.usage, down: false, modifiers: flags))
+    }
+  }
+
+  private static func names(_ modifiers: [KeyChord.Modifier]) -> String {
+    modifiers.map { " " + $0.name }.joined()
+  }
+
   func run(_ command: Command) throws(Failure) {
     try requireStreaming()
     switch command {
@@ -278,39 +299,44 @@ final class Session: @unchecked Sendable {
       try Self.writePNG(f, to: path)
       emit("ok screenshot \(path) \(f.width)x\(f.height)")
 
-    case .move(let x, let y):
+    case .move(let x, let y, let modifiers):
       let p = try point(x, y)
-      send(.pointerMove(x: p.0, y: p.1))
-      emit("ok move \(fmt(Double(p.0))) \(fmt(Double(p.1)))")
+      holding(modifiers) { send(.pointerMove(x: p.0, y: p.1)) }
+      emit("ok move \(fmt(Double(p.0))) \(fmt(Double(p.1)))\(Self.names(modifiers))")
 
-    case .click(let button, let clicks, let x, let y):
+    case .click(let button, let clicks, let x, let y, let modifiers):
       let p = try point(x, y)
-      send(.pointerMove(x: p.0, y: p.1))
-      Self.pause(20)
-      for n in 1...clicks {
-        send(.pointerButton(button, down: true, x: p.0, y: p.1, clicks: UInt8(n)))
-        Self.pause(30)
-        send(.pointerButton(button, down: false, x: p.0, y: p.1, clicks: UInt8(n)))
-        if n < clicks { Self.pause(60) }
+      holding(modifiers) {
+        send(.pointerMove(x: p.0, y: p.1))
+        Self.pause(20)
+        for n in 1...clicks {
+          send(.pointerButton(button, down: true, x: p.0, y: p.1, clicks: UInt8(n)))
+          Self.pause(30)
+          send(.pointerButton(button, down: false, x: p.0, y: p.1, clicks: UInt8(n)))
+          if n < clicks { Self.pause(60) }
+        }
       }
       let verb = clicks == 2 ? "doubleclick" : button == .right ? "rightclick" : "click"
-      emit("ok \(verb) \(fmt(Double(p.0))) \(fmt(Double(p.1)))")
+      emit("ok \(verb) \(fmt(Double(p.0))) \(fmt(Double(p.1)))\(Self.names(modifiers))")
 
-    case .drag(let x1, let y1, let x2, let y2):
+    case .drag(let x1, let y1, let x2, let y2, let modifiers):
       let a = try point(x1, y1)
       let b = try point(x2, y2)
-      send(.pointerMove(x: a.0, y: a.1))
-      Self.pause(20)
-      send(.pointerButton(.left, down: true, x: a.0, y: a.1, clicks: 1))
-      Self.pause(50)
-      let steps = 10
-      for i in 1...steps {
-        let t = Float(i) / Float(steps)
-        send(.pointerMove(x: a.0 + (b.0 - a.0) * t, y: a.1 + (b.1 - a.1) * t))
+      holding(modifiers) {
+        send(.pointerMove(x: a.0, y: a.1))
         Self.pause(20)
+        send(.pointerButton(.left, down: true, x: a.0, y: a.1, clicks: 1))
+        Self.pause(50)
+        let steps = 10
+        for i in 1...steps {
+          let t = Float(i) / Float(steps)
+          send(.pointerMove(x: a.0 + (b.0 - a.0) * t, y: a.1 + (b.1 - a.1) * t))
+          Self.pause(20)
+        }
+        send(.pointerButton(.left, down: false, x: b.0, y: b.1, clicks: 1))
       }
-      send(.pointerButton(.left, down: false, x: b.0, y: b.1, clicks: 1))
-      emit("ok drag \(fmt(Double(a.0))) \(fmt(Double(a.1))) \(fmt(Double(b.0))) \(fmt(Double(b.1)))")
+      emit(
+        "ok drag \(fmt(Double(a.0))) \(fmt(Double(a.1))) \(fmt(Double(b.0))) \(fmt(Double(b.1)))\(Self.names(modifiers))")
 
     case .scroll(let dy, let dx):
       // A short trackpad gesture: fingers down, the distance in even steps, fingers up.

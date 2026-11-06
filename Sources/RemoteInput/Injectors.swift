@@ -236,10 +236,15 @@ public final class WindowInjector: InputInjector, @unchecked Sendable {
         if let target { makeKey(pid: pid, window: target.id) }
         // An app in the background takes a raw left click in a normal window as a first click (it only brings the
         // window forward), so anything pressable there is pressed instead; menus and popovers take raw clicks.
+        // With modifier keys held the click stays raw: an Accessibility press has no event (`NSApp.currentEvent`
+        // is nil in the app), so an ⌥-click would arrive as a plain one; a raw click carries the flags, and after
+        // `makeKey` AppKit buttons and SwiftUI take it (`WindowTests.modifierKeysReachClicks`).
         let firstClick =
           NSRunningApplication(processIdentifier: pid)?.isActive == false
           && target.map { Self.level(of: $0.id) == 0 } ?? false
-        if button == .left, clicks <= 1, let element = Self.webElement(of: pid, at: p, orAnyWhere: firstClick) {
+        if button == .left, clicks <= 1, modifiers.isEmpty,
+          let element = Self.webElement(of: pid, at: p, orAnyWhere: firstClick)
+        {
           pendingPress = (element, p, target)
           buttons.insert(button)
           return

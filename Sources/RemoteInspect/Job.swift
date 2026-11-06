@@ -60,6 +60,21 @@ public enum KeyName {
     guard let key else { throw InspectError("key needs a key besides modifiers") }
     return KeyChord(usage: key.0, name: key.1, modifiers: modifiers)
   }
+
+  /// The modifier keys held through a pointer command (`click x y option`, `click "Save" cmd+shift`): only modifier
+  /// names, each once, in the order given.
+  public static func held(_ words: [String], after verb: String) throws(InspectError) -> [KeyChord.Modifier] {
+    var modifiers: [KeyChord.Modifier] = []
+    for part in words.flatMap({ $0.split(separator: "+").map(String.init) }) {
+      guard let (flag, usage) = KeyName.modifiers[part.lowercased()] else {
+        throw InspectError("unexpected \(part) after \(verb) (modifiers: cmd, shift, option, control)")
+      }
+      if !modifiers.contains(where: { $0.flag == flag }) {
+        modifiers.append(KeyChord.Modifier(flag: flag, usage: usage, name: part.lowercased()))
+      }
+    }
+    return modifiers
+  }
 }
 
 public struct KeyChord: Sendable, Equatable {
@@ -80,10 +95,13 @@ public struct KeyChord: Sendable, Equatable {
 
 /// Input the host posts itself: as a job's trigger (`capture … then click "Save"`), or for points only the host can
 /// work out (anchored, element).
+///
+/// Pointer commands take modifier keys after their points (`click "Folder" option`): the host holds them down around
+/// the command, as someone at the Mac would.
 public enum InputAction: Sendable, Equatable {
-  case click(MouseButton, clicks: Int, PointSpec)
-  case move(PointSpec)
-  case drag(PointSpec, PointSpec)
+  case click(MouseButton, clicks: Int, PointSpec, modifiers: [KeyChord.Modifier] = [])
+  case move(PointSpec, modifiers: [KeyChord.Modifier] = [])
+  case drag(PointSpec, PointSpec, modifiers: [KeyChord.Modifier] = [])
   case scroll(dy: Double, dx: Double, at: PointSpec?)
   case key(KeyChord)
   case type(String)
@@ -96,21 +114,26 @@ public enum InputAction: Sendable, Equatable {
     func end() throws(InspectError) {
       if i < tokens.count { throw InspectError("unexpected \(tokens[i].written) after \(verb)") }
     }
+    /// The modifier keys that end a pointer command.
+    func held() throws(InspectError) -> [KeyChord.Modifier] {
+      if let quoted = tokens[i...].first(where: \.quoted) {
+        throw InspectError("unexpected \(quoted.written) after \(verb)")
+      }
+      return try KeyName.held(tokens[i...].map(\.text), after: verb)
+    }
     switch verb {
     case "click", "rightclick", "doubleclick":
       let point = try PointSpec.parse(tokens, &i)
-      try end()
-      return .click(verb == "rightclick" ? .right : .left, clicks: verb == "doubleclick" ? 2 : 1, point)
+      return .click(
+        verb == "rightclick" ? .right : .left, clicks: verb == "doubleclick" ? 2 : 1, point, modifiers: try held())
     case "move":
       let point = try PointSpec.parse(tokens, &i)
-      try end()
-      return .move(point)
+      return .move(point, modifiers: try held())
     case "drag":
       let a = try PointSpec.parse(tokens, &i)
       if i < tokens.count, tokens[i].text.lowercased() == "to", !tokens[i].quoted { i += 1 }
       let b = try PointSpec.parse(tokens, &i)
-      try end()
-      return .drag(a, b)
+      return .drag(a, b, modifiers: try held())
     case "scroll":
       guard i < tokens.count, let dy = Double(tokens[i].text) else { throw InspectError("usage: scroll dy [dx] [at <point>]") }
       i += 1
@@ -139,12 +162,20 @@ public enum InputAction: Sendable, Equatable {
   /// The words of the command again.
   public var verb: String {
     switch self {
-    case .click(let button, let clicks, _): clicks == 2 ? "doubleclick" : button == .right ? "rightclick" : "click"
+    case .click(let button, let clicks, _, _): clicks == 2 ? "doubleclick" : button == .right ? "rightclick" : "click"
     case .move: "move"
     case .drag: "drag"
     case .scroll: "scroll"
     case .key: "key"
     case .type: "type"
+    }
+  }
+
+  /// The modifier keys a pointer command holds; none for the others.
+  public var heldModifiers: [KeyChord.Modifier] {
+    switch self {
+    case .click(_, _, _, let m), .move(_, let m), .drag(_, _, let m): m
+    case .scroll, .key, .type: []
     }
   }
 }

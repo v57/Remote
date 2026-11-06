@@ -28,9 +28,10 @@ enum Command: Sendable {
   case wait(Double)
   case waitFrame
   case screenshot(String)
-  case move(Coordinate, Coordinate)
-  case click(MouseButton, clicks: Int, Coordinate, Coordinate)
-  case drag(Coordinate, Coordinate, Coordinate, Coordinate)
+  /// Pointer commands hold their modifier keys (`click 0.5 0.5 option`) down around them.
+  case move(Coordinate, Coordinate, modifiers: [KeyChord.Modifier] = [])
+  case click(MouseButton, clicks: Int, Coordinate, Coordinate, modifiers: [KeyChord.Modifier] = [])
+  case drag(Coordinate, Coordinate, Coordinate, Coordinate, modifiers: [KeyChord.Modifier] = [])
   case scroll(dy: Double, dx: Double)
   case key(KeyChord)
   case type(String)
@@ -121,6 +122,13 @@ enum Command: Sendable {
       guard let v = Double(s), v.isFinite else { throw Failure("bad \(what) \(s)") }
       return v
     }
+    func held(after n: Int) throws(Failure) -> [KeyChord.Modifier] {
+      do throws(InspectError) {
+        return try KeyName.held(Array(args.dropFirst(n)), after: verb)
+      } catch {
+        throw Failure(error.message)
+      }
+    }
     func coords(_ n: Int) throws(Failure) -> [Coordinate] {
       var result: [Coordinate] = []
       for a in args.prefix(n) { result.append(try Coordinate(parsing: a)) }
@@ -141,17 +149,19 @@ enum Command: Sendable {
       if path.count >= 2, path.hasPrefix("\""), path.hasSuffix("\"") { path = try Self.unescape(path) }
       self = .screenshot((path as NSString).expandingTildeInPath)
     case "move":
-      try count(2...2, "move x y")
+      try count(2...10, "move x y [cmd|shift|option|control ...]")
       let c = try coords(2)
-      self = .move(c[0], c[1])
+      self = .move(c[0], c[1], modifiers: try held(after: 2))
     case "click", "rightclick", "doubleclick":
-      try count(2...2, "\(verb) x y")
+      try count(2...10, "\(verb) x y [cmd|shift|option|control ...]")
       let c = try coords(2)
-      self = .click(verb == "rightclick" ? .right : .left, clicks: verb == "doubleclick" ? 2 : 1, c[0], c[1])
+      self = .click(
+        verb == "rightclick" ? .right : .left, clicks: verb == "doubleclick" ? 2 : 1, c[0], c[1],
+        modifiers: try held(after: 2))
     case "drag":
-      try count(4...4, "drag x1 y1 x2 y2")
+      try count(4...12, "drag x1 y1 x2 y2 [cmd|shift|option|control ...]")
       let c = try coords(4)
-      self = .drag(c[0], c[1], c[2], c[3])
+      self = .drag(c[0], c[1], c[2], c[3], modifiers: try held(after: 4))
     case "scroll":
       try count(1...2, "scroll dy [dx]")
       self = .scroll(dy: try number(args[0], "dy"), dx: args.count > 1 ? try number(args[1], "dx") : 0)

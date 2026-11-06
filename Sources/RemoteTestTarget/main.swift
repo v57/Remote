@@ -6,6 +6,8 @@
 // `<log> color RRGGBB [popup <seconds>]` fills the window with that colour and nothing else, for telling windows apart
 // in a capture; with `popup`, a yellow borderless window (like a menu or popover) opens over its middle after that
 // long, logging "popup".
+// `<log> button` fills it with a push button that logs "button mods=…" with the modifier keys of the app's current
+// event when pressed, as SwiftUI and ComponentKit read them (an ⌥-click).
 #if os(macOS)
 import AppKit
 import WebKit
@@ -26,13 +28,25 @@ func record(_ line: String) {
   log.write(Data((line + "\n").utf8))
 }
 
+/// `mods=option,shift`, or `mods=` with none.
+func mods(_ flags: NSEvent.ModifierFlags?) -> String {
+  let names: [(NSEvent.ModifierFlags, String)] = [(.command, "cmd"), (.shift, "shift"), (.option, "option"), (.control, "control")]
+  return "mods=" + names.filter { flags?.contains($0.0) == true }.map(\.1).joined(separator: ",")
+}
+
+/// The button mode's target.
+final class ButtonLogger: NSObject {
+  @objc func pressed(_ sender: Any?) { record("button \(mods(NSApp.currentEvent?.modifierFlags))") }
+}
+let buttonLogger = ButtonLogger()
+
 final class TargetView: NSView {
   var counter = 0
   override var acceptsFirstResponder: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func mouseDown(with event: NSEvent) {
     let p = convert(event.locationInWindow, from: nil)
-    record("down \(Int(p.x)) \(Int(bounds.height - p.y)) clicks=\(event.clickCount)")
+    record("down \(Int(p.x)) \(Int(bounds.height - p.y)) clicks=\(event.clickCount) \(mods(event.modifierFlags))")
   }
   override func mouseUp(with event: NSEvent) { record("up") }
   override func rightMouseDown(with event: NSEvent) { record("rightdown") }
@@ -91,6 +105,17 @@ if arguments.count > 3, arguments[2] == "text" {
     </script></body></html>
     """, baseURL: nil)
   window.contentView = web
+  window.orderFront(nil)
+  record("ready \(window.windowNumber)")
+} else if arguments.count > 2, arguments[2] == "button" {
+  let button = NSButton(title: "Press", target: buttonLogger, action: #selector(ButtonLogger.pressed(_:)))
+  button.bezelStyle = .regularSquare
+  button.frame = NSRect(x: 0, y: 0, width: 640, height: 400)
+  button.autoresizingMask = [.width, .height]
+  let view = NSView()
+  view.addSubview(button)
+  window.contentView = view
+  button.frame = view.bounds
   window.orderFront(nil)
   record("ready \(window.windowNumber)")
 } else if arguments.count > 3, arguments[2] == "color", let rgb = UInt32(arguments[3], radix: 16) {

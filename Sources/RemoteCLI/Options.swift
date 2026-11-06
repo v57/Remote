@@ -34,9 +34,11 @@ let usage = """
     wait <seconds>                     sleep
     waitframe                          until a new decoded frame arrives
     screenshot <file.png>              the latest decoded frame as a PNG
-    move x y                           pointer move
-    click x y | rightclick x y | doubleclick x y
-    drag x1 y1 x2 y2                   left button down, moves over ~200 ms, up
+    move x y [modifier ...]            pointer move
+    click x y [modifier ...] | rightclick x y [modifier ...] | doubleclick x y [modifier ...]
+                                       modifiers (cmd shift option control, or option+shift) are held down
+                                       around the input: click 0.2 0.3 option is an option-click
+    drag x1 y1 x2 y2 [modifier ...]    left button down, moves over ~200 ms, up
     scroll dy [dx]                     a trackpad scroll in points (positive dy moves the content down)
     key <name|0xHID> [modifier ...]    names: return tab escape space backspace delete up down left right home end
                                        pageup pagedown a-z 0-9 f1-f12; modifiers: cmd shift option control
@@ -63,8 +65,9 @@ let usage = """
                                        when needed), with the motion's timing and curve; audio adds a timeline of
                                        the sound under the frames with matched onsets
     elements                           the content's accessibility elements: @n role "label" x,y wxh pt
-    click|rightclick|doubleclick|move <point>, drag <point> <point>, scroll dy [dx] [at <point>]
-                                       input at points the host resolves (anchored, element)
+    click|rightclick|doubleclick|move <point> [modifier ...], drag <point> <point> [modifier ...],
+    scroll dy [dx] [at <point>]        input at points the host resolves (anchored, element), with
+                                       modifiers held: click "Sources" option
     mark <name>                        a time to refer to later (at mark:name+100ms)
     waitidle [<quiet>] [max <dur>]     until the picture stops changing for <quiet> (default 300ms)
     waitfor [gone] "Label" [max <dur>] until an element appears (or goes)
