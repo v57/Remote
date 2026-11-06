@@ -10,10 +10,13 @@ import ScreenCaptureKit
 ///
 /// - `inPlace`: ScreenCaptureKit's single-window capture. The whole window even when it's covered or off-screen, but
 ///   not its menus or popovers, and nothing while it's minimized.
-/// - `inPlaceWithMenus`: the window where it is, as its app's windows on its display cropped to the window's frame,
-///   so the app's menus, popovers and sheets over it come along (the kit's menus are panels of their own) while other
-///   apps' windows don't. The window has to be on screen; the crop follows it as it moves or resizes (on the display
-///   it started on), and the app's other windows show where they overlap it.
+/// - `inPlaceWithMenus`: the window where it is, as its process's windows on its display cropped to the window's
+///   frame, so the app's menus, popovers and sheets over it come along (the kit's menus are panels of their own) while
+///   other windows covering it don't. The window has to be on screen; the crop follows it as it moves or resizes (on
+///   the display it started on), the window list follows the process's windows as menus open and close, and its
+///   other windows show where they overlap it. The windows are listed by process, not by app: ScreenCaptureKit's
+///   application filter takes every process with the app's bundle id, so a test copy behind the user's own copy of
+///   the app showed theirs.
 /// - `virtualDisplay`: the window is un-minimized and moved onto a display only Remote sees, sized for the viewer, and
 ///   the app's windows on that display are captured: menus, popovers and dialogs come along, while the menu bar,
 ///   wallpaper and other apps don't, and the user's own screens stay untouched. The window goes back where it was
@@ -53,6 +56,10 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
   /// `inPlaceWithMenus`: the window's frame on its display, in the display's points, and the task that follows it.
   private var windowRect: CGRect?
   private var follower: Task<Void, Never>?
+  /// `inPlaceWithMenus`: the display the window is on and the process's on-screen windows when the stream's filter
+  /// was made.
+  private var menusDisplay: SCDisplay?
+  private var filteredWindows: [UInt32] = []
   /// The system's window-sharing indicator over the window (global points) and when it was last looked up.
   private var sharingIndicator: CGRect?
   private var sharingIndicatorCheckedAt: UInt64 = 0
@@ -110,9 +117,7 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       setGeometry(scWindow.frame, displayID: CGMainDisplayID())
     case .inPlaceWithMenus:
       let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-      guard let scWindow = content.windows.first(where: { $0.windowID == window.id }),
-        let app = content.applications.first(where: { $0.processID == window.processID })
-      else {
+      guard let scWindow = content.windows.first(where: { $0.windowID == window.id }) else {
         throw WindowCaptureError.windowGone
       }
       let frame = scWindow.frame
@@ -122,7 +127,10 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       }
       let scDisplay = content.displays.max { overlap($0) < overlap($1) }
       guard let scDisplay, !scDisplay.frame.intersection(frame).isEmpty else { throw WindowCaptureError.windowGone }
-      filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
+      menusDisplay = scDisplay
+      let ids = HostWindows.onScreenWindows(of: window.processID).sorted()
+      filter = Self.processWindowsFilter(display: scDisplay, processID: window.processID, content: content)
+      lock.withLock { filteredWindows = ids }
       pointScale = Double(filter.pointPixelScale)
       lock.withLock {
         windowRect = frame.offsetBy(dx: -scDisplay.frame.minX, dy: -scDisplay.frame.minY)
@@ -266,7 +274,42 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
     return config
   }
 
-  /// `inPlaceWithMenus`: moves the crop with the window (checked four times a second).
+  /// `inPlaceWithMenus`: the display with only `processID`'s windows on it.
+  static func processWindowsFilter(display: SCDisplay, processID: Int32, content: SCShareableContent)
+    -> SCContentFilter
+  {
+    SCContentFilter(
+      display: display, including: content.windows.filter { $0.owningApplication?.processID == processID })
+  }
+
+  /// `inPlaceWithMenus`: a filter of the process's windows as they are now, for a stream or a shot starting.
+  func processWindowsFilter() async -> SCContentFilter? {
+    guard let display = menusDisplay,
+      let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    else { return nil }
+    return Self.processWindowsFilter(display: display, processID: window.processID, content: content)
+  }
+
+  /// `inPlaceWithMenus`: lists the process's windows again when they changed (a menu, popover or sheet opened or
+  /// closed), for the stream and later shots.
+  private func refilter() async {
+    let now = HostWindows.onScreenWindows(of: window.processID).sorted()
+    guard now != lock.withLock({ filteredWindows }), let display = menusDisplay,
+      let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    else { return }
+    let filter = Self.processWindowsFilter(display: display, processID: window.processID, content: content)
+    // The window server's list, as compared above (ScreenCaptureKit may leave a window out).
+    lock.withLock { filteredWindows = now }
+    inspectionFilter = filter
+    if let stream = lock.withLock({ stream }) {
+      do { try await stream.updateContentFilter(filter) } catch {
+        remoteLog("capture", "couldn't update the window list of \(name): \(error)")
+      }
+    }
+  }
+
+  /// `inPlaceWithMenus`: moves the crop with the window and keeps the list of the process's windows current
+  /// (checked four times a second).
   private func follow(displayOrigin: CGPoint) {
     follower?.cancel()
     let id = window.id
@@ -274,6 +317,7 @@ public final class WindowCaptureSource: NSObject, CaptureSource, SCStreamOutput,
       var last: CGRect?
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(250))
+        await self?.refilter()
         guard let self, let frame = HostWindows.frame(of: id), frame != last else { continue }
         let changed = last != nil
         last = frame

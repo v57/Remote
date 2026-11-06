@@ -17,13 +17,19 @@ struct WindowTests {
     let process = Process()
     let log = FileManager.default.temporaryDirectory.appendingPathComponent("remote-target-\(UUID().uuidString).log")
 
-    init(_ mode: [String] = []) throws {
+    let bundleID: String
+
+    init(_ mode: [String] = [], bundleID: String = "dev.v57.remote.test-target") throws {
+      self.bundleID = bundleID
       // The executable is built next to the test bundle; find it from the package root.
       let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
-      let candidates = [".build/out/Products/Debug", ".build/debug"].map {
-        root.appendingPathComponent($0).appendingPathComponent("RemoteTestTarget")
-      }
+      // Next to the test bundle first (a build with --scratch-path), then the package's own build folders.
+      let beside = Bundle(for: Target.self).bundleURL.deletingLastPathComponent()
+      let candidates = [beside.appendingPathComponent("RemoteTestTarget")]
+        + [".build/out/Products/Debug", ".build/debug"].map {
+          root.appendingPathComponent($0).appendingPathComponent("RemoteTestTarget")
+        }
       let executable = candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) } ?? candidates[0]
       // A bare executable activates itself at launch (stealing focus from the user); wrapped in an app bundle and
       // opened with `open -g`, it starts in the background like an app the user isn't using.
@@ -32,7 +38,7 @@ struct WindowTests {
       try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
       try FileManager.default.copyItem(at: executable, to: macOS.appendingPathComponent("RemoteTestTarget"))
       let plist: [String: Any] = [
-        "CFBundleExecutable": "RemoteTestTarget", "CFBundleIdentifier": "dev.v57.remote.test-target",
+        "CFBundleExecutable": "RemoteTestTarget", "CFBundleIdentifier": bundleID,
         "CFBundlePackageType": "APPL", "CFBundleName": "Remote Test Target",
       ]
       try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
@@ -46,7 +52,7 @@ struct WindowTests {
     var bundle: URL?
     /// The app's own pid (the launched process is `open`).
     var pid: Int32? {
-      NSRunningApplication.runningApplications(withBundleIdentifier: "dev.v57.remote.test-target")
+      NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
         .first { $0.bundleURL?.standardizedFileURL == bundle?.standardizedFileURL }?.processIdentifier
     }
 
@@ -62,7 +68,7 @@ struct WindowTests {
 
     deinit {
       if let pid { kill(pid, SIGTERM) }
-      process.terminate()
+      if process.isRunning { process.terminate() }
       try? FileManager.default.removeItem(at: log)
       if let bundle { try? FileManager.default.removeItem(at: bundle) }
     }
@@ -188,6 +194,84 @@ struct WindowTests {
     viewer.close()
   }
 
+  /// A shared window covered by other windows (another copy of the same app, as a test copy launched with `open -g`
+  /// sits behind the user's own, and another app) still shows only itself, in shots and in the stream, whichever
+  /// way it's shared in place.
+  @Test(arguments: [WindowCaptureSource.Placement.inPlaceWithMenus, .inPlace])
+  func coveredWindowShowsItself(placement: WindowCaptureSource.Placement) async throws {
+    // Each window on screen before the next opens: all three open at the same place, the covers in front.
+    let ready = { (t: Target) in t.lines.contains { $0.hasPrefix("ready") } }
+    let target = try Target(["color", "2050E0"])
+    let window = try #require(await target.window())
+    #expect(await waitUntil(5) { ready(target) })
+    let sameApp = try Target(["color", "E03020"])
+    let sameWindow = try #require(await sameApp.window())
+    #expect(await waitUntil(5) { ready(sameApp) })
+    let otherApp = try Target(["color", "20C040"], bundleID: "dev.v57.remote.test-cover")
+    let otherWindow = try #require(await otherApp.window())
+    #expect(await waitUntil(5) { ready(otherApp) })
+    let covered = {
+      let order = HostWindows.frontToBack()
+      let index = { (id: CGWindowID) in order.firstIndex(of: id) ?? .max }
+      return index(sameWindow.id) < index(window.id) && index(otherWindow.id) < index(window.id)
+    }
+    #expect(await waitUntil(3) { covered() }, "both covers are in front of the target")
+    #expect(sameWindow.frame.intersects(window.frame) && otherWindow.frame.intersects(window.frame))
+
+    let source = WindowCaptureSource(window: window, placement: placement)
+    let frames = FrameCounter()
+    try await source.start(CaptureSettings(fps: 30, maxDimension: 4096)) { frames.add($0) }
+    defer { Task { await source.stop() } }
+    // The stream.
+    #expect(await waitUntil(5) { frames.count >= 3 })
+    let frame = try #require(frames.last)
+    let streamed = centreColour(frame.image as! CVPixelBuffer)
+    #expect(isBlue(streamed), "the stream shows \(streamed)")
+    // A shot (the agent tools' exact frames).
+    let inspection = try #require(source.inspection())
+    let shot = ColourBox()
+    try await inspection.start(fps: 30, audio: false, onFrame: { shot.set(centre(of: $0)) }, onAudio: { _ in })
+    #expect(await waitUntil(5) { shot.value != nil })
+    await inspection.stop()
+    let shotColour = try #require(shot.value)
+    #expect(isBlue(shotColour), "the shot shows \(shotColour)")
+    if let path = ProcessInfo.processInfo.environment["REMOTE_TEST_DUMP"] {
+      writePNG(frame.image as! CVPixelBuffer, to: URL(fileURLWithPath: path))
+    }
+  }
+
+  /// Shared with its menus, a window shows its process's windows that open over it later (a menu, a popover): in
+  /// the stream, in a capture already running and in the next shot.
+  @Test func menusPlacementFollowsTheProcessWindows() async throws {
+    let target = try Target(["color", "2050E0", "popup", "2.5"])
+    let window = try #require(await target.window())
+    let source = WindowCaptureSource(window: window, placement: .inPlaceWithMenus)
+    let frames = FrameCounter()
+    try await source.start(CaptureSettings(fps: 30, maxDimension: 4096)) { frames.add($0) }
+    defer { Task { await source.stop() } }
+    #expect(await waitUntil(5) { frames.count >= 3 })
+    #expect(isBlue(centreColour(try #require(frames.last).image as! CVPixelBuffer)))
+    // A capture running when the popup opens.
+    let running = try #require(source.inspection())
+    let seen = ColourBox()
+    try await running.start(fps: 30, audio: false, onFrame: { seen.set(centre(of: $0)) }, onAudio: { _ in })
+    #expect(await waitUntil(1) { seen.value.map(isBlue) == true })
+    #expect(await waitUntil(5) { target.lines.contains("popup") })
+    #expect(await waitUntil(2) { seen.latest.map(isYellow) == true }, "the capture shows \(String(describing: seen.latest))")
+    await running.stop()
+    // The stream.
+    #expect(
+      await waitUntil(2) { frames.last.map { isYellow(centreColour($0.image as! CVPixelBuffer)) } == true },
+      "the stream shows the popup")
+    // A shot afterwards.
+    let shot = try #require(source.inspection())
+    let shotColour = ColourBox()
+    try await shot.start(fps: 30, audio: false, onFrame: { shotColour.set(centre(of: $0)) }, onAudio: { _ in })
+    #expect(await waitUntil(5) { shotColour.value != nil })
+    await shot.stop()
+    #expect(shotColour.value.map(isYellow) == true, "the shot shows \(String(describing: shotColour.value))")
+  }
+
   /// Creates a virtual display on this Mac for a few seconds: opt-in on top of the UI tests,
   /// `REMOTE_TEST_VIRTUAL_DISPLAY=1`.
   @Test(.enabled(if: ProcessInfo.processInfo.environment["REMOTE_TEST_VIRTUAL_DISPLAY"] == "1"))
@@ -233,11 +317,56 @@ func writePNG(_ buffer: CVPixelBuffer, to url: URL) {
   try? context.writePNGRepresentation(of: image, to: url, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
 }
 
+/// The colour at the middle of a frame (NV12 or BGRA), 0...1 sRGB.
+func centreColour(_ buffer: CVPixelBuffer) -> (Double, Double, Double) {
+  let image = CIImage(cvPixelBuffer: buffer)
+  let centre = CGRect(x: image.extent.midX, y: image.extent.midY, width: 1, height: 1)
+  var pixel = [UInt8](repeating: 0, count: 4)
+  CIContext().render(
+    image, toBitmap: &pixel, rowBytes: 4, bounds: centre, format: .RGBA8,
+    colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+  return (Double(pixel[0]) / 255, Double(pixel[1]) / 255, Double(pixel[2]) / 255)
+}
+
+/// The colour at the middle of an inspection frame (BGRA), 0...1 sRGB.
+func centre(of frame: PixelFrame) -> (Double, Double, Double) {
+  let pixel = (frame.base + (frame.height / 2) * frame.bytesPerRow + (frame.width / 2) * 4)
+    .assumingMemoryBound(to: UInt8.self)
+  return (Double(pixel[2]) / 255, Double(pixel[1]) / 255, Double(pixel[0]) / 255)
+}
+
+/// RemoteTestTarget's `color 2050E0`, give or take the encoding.
+func isBlue(_ c: (Double, Double, Double)) -> Bool { c.2 > 0.6 && c.0 < 0.35 && c.1 < 0.5 }
+/// Its popup.
+func isYellow(_ c: (Double, Double, Double)) -> Bool { c.0 > 0.8 && c.1 > 0.7 && c.2 < 0.35 }
+
+/// The first colour seen and the latest.
+final class ColourBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var first: (Double, Double, Double)?
+  private var last: (Double, Double, Double)?
+  func set(_ c: (Double, Double, Double)) {
+    lock.withLock {
+      if first == nil { first = c }
+      last = c
+    }
+  }
+  var value: (Double, Double, Double)? { lock.withLock { first } }
+  var latest: (Double, Double, Double)? { lock.withLock { last } }
+}
+
+/// Counts frames and keeps the latest only: ScreenCaptureKit stops delivering once its few buffers are all held.
 final class FrameCounter: @unchecked Sendable {
   private let lock = NSLock()
-  private var frames: [VideoFrame] = []
-  func add(_ f: VideoFrame) { lock.withLock { frames.append(f) } }
-  var count: Int { lock.withLock { frames.count } }
-  var last: VideoFrame? { lock.withLock { frames.last } }
+  private var frames = 0
+  private var latest: VideoFrame?
+  func add(_ f: VideoFrame) {
+    lock.withLock {
+      frames += 1
+      latest = f
+    }
+  }
+  var count: Int { lock.withLock { frames } }
+  var last: VideoFrame? { lock.withLock { latest } }
 }
 #endif

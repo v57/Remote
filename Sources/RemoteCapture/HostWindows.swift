@@ -48,6 +48,22 @@ public enum HostWindows {
     return CGRect(dictionaryRepresentation: boundsDict)
   }
 
+  /// Every on-screen window's id, front to back.
+  public static func frontToBack() -> [UInt32] {
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    return info.compactMap { $0[kCGWindowNumber as String] as? UInt32 }
+  }
+
+  /// The on-screen windows of `processID` (its windows, menus, popovers and sheets), front to back.
+  public static func onScreenWindows(of processID: Int32) -> [UInt32] {
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    return info.compactMap { entry in
+      (entry[kCGWindowOwnerPID as String] as? Int32) == processID ? entry[kCGWindowNumber as String] as? UInt32 : nil
+    }
+  }
+
   /// The frontmost on-screen window of `processID` under `point`, for routing a click to the right window (a
   /// menu or popover belongs to the app but isn't the shared window).
   public static func window(of processID: Int32, at point: CGPoint) -> UInt32? {

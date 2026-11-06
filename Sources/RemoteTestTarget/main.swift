@@ -3,6 +3,9 @@
 // `<log> text <file> [points per second]` shows the file instead, in small monospaced type at 1280×800 points,
 // scrolling at that speed: text-heavy content, still or moving, to judge sharpness on a viewer.
 // `<log> web` shows a web page whose button logs "web hover" and "web click", like a page in Safari.
+// `<log> color RRGGBB [popup <seconds>]` fills the window with that colour and nothing else, for telling windows apart
+// in a capture; with `popup`, a yellow borderless window (like a menu or popover) opens over its middle after that
+// long, logging "popup".
 #if os(macOS)
 import AppKit
 import WebKit
@@ -90,6 +93,26 @@ if arguments.count > 3, arguments[2] == "text" {
   window.contentView = web
   window.orderFront(nil)
   record("ready \(window.windowNumber)")
+} else if arguments.count > 3, arguments[2] == "color", let rgb = UInt32(arguments[3], radix: 16) {
+  let view = NSView()
+  view.wantsLayer = true
+  view.layer?.backgroundColor = CGColor(
+    srgbRed: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255,
+    alpha: 1)
+  window.contentView = view
+  window.orderFront(nil)
+  record("ready \(window.windowNumber)")
+  if arguments.count > 5, arguments[4] == "popup", let delay = Double(arguments[5]) {
+    let popup = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+    popup.backgroundColor = NSColor(srgbRed: 0.95, green: 0.85, blue: 0.1, alpha: 1)
+    popup.level = .popUpMenu
+    Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
+      let frame = window.frame
+      popup.setFrame(NSRect(x: frame.midX - 100, y: frame.midY - 60, width: 200, height: 120), display: true)
+      popup.orderFront(nil)
+      record("popup")
+    }
+  }
 } else {
   let view = TargetView()
   window.contentView = view

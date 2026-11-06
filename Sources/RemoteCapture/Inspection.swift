@@ -11,7 +11,11 @@ import ScreenCaptureKit
 /// stamped with when it reached the screen. With `audio`, the sound of the content's app comes along on the same
 /// clock.
 public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-  private let filter: SCContentFilter
+  private var filter: SCContentFilter
+  /// A shared window with its process's menus: the process, and a filter of its windows as they are now. Made afresh
+  /// when the capture starts and again whenever the process's windows change while it runs (a menu opens).
+  private let processWindows: (pid: Int32, filter: @Sendable () async -> SCContentFilter?)?
+  private var watcher: Task<Void, Never>?
   private let pixelWidth: Int
   private let pixelHeight: Int
   private let ignoresShadows: Bool
@@ -31,9 +35,11 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
 
   init(
     filter: SCContentFilter, pixelWidth: Int, pixelHeight: Int, ignoresShadows: Bool, sourceRect: CGRect? = nil,
-    audioApp: (Int32, String)?, sharingIndicator: (@Sendable (Int) -> CGRect?)? = nil
+    audioApp: (Int32, String)?, sharingIndicator: (@Sendable (Int) -> CGRect?)? = nil,
+    processWindows: (pid: Int32, filter: @Sendable () async -> SCContentFilter?)? = nil
   ) {
     self.filter = filter
+    self.processWindows = processWindows
     self.sharingIndicator = sharingIndicator
     self.sourceRect = sourceRect
     self.pixelWidth = pixelWidth
@@ -63,10 +69,28 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
       config.ignoreShadowsSingleWindow = true
       config.ignoreGlobalClipSingleWindow = true
     }
+    var windows: [UInt32] = []
+    if let processWindows {
+      windows = HostWindows.onScreenWindows(of: processWindows.pid).sorted()
+      if let fresh = await processWindows.filter() { filter = fresh }
+    }
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
     streams.append(stream)
+    if let processWindows {
+      // Ten times a second while it runs: a capture that clicks shows the menu the click opens.
+      watcher = Task {
+        var last = windows
+        while !Task.isCancelled {
+          try? await Task.sleep(for: .milliseconds(100))
+          let now = HostWindows.onScreenWindows(of: processWindows.pid).sorted()
+          guard now != last, let fresh = await processWindows.filter() else { continue }
+          last = now
+          try? await stream.updateContentFilter(fresh)
+        }
+      }
+    }
     if audio, let audioApp {
       // A stream of the app on its display, for the sound only (a single-window filter has none).
       let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -92,6 +116,8 @@ public final class SCInspection: NSObject, InspectionSource, SCStreamOutput, SCS
   }
 
   public func stop() async {
+    watcher?.cancel()
+    watcher = nil
     for stream in streams { try? await stream.stopCapture() }
     streams = []
   }
@@ -199,7 +225,9 @@ extension WindowCaptureSource {
     return SCInspection(
       filter: filter, pixelWidth: size.width, pixelHeight: size.height, ignoresShadows: placement == .inPlace,
       sourceRect: inspectionRect, audioApp: (window.processID, window.appName),
-      sharingIndicator: { [weak self] width in self?.sharingIndicatorPixels(width: width, region: .full) })
+      sharingIndicator: { [weak self] width in self?.sharingIndicatorPixels(width: width, region: .full) },
+      processWindows: placement == .inPlaceWithMenus
+        ? (window.processID, { [weak self] in await self?.processWindowsFilter() }) : nil)
   }
 
   public func elements() -> [UIElement]? {
