@@ -18,11 +18,40 @@ public struct DeviceIdentity: @unchecked Sendable {
 
   public static let defaultLabel = "dev.v57.remote.identity"
 
+  /// Where the app keeps its identity. In the login keychain a key answers without asking only to the signature that
+  /// made it (its designated requirement), so each signer gets its own: a Developer ID build sharing one with a Debug
+  /// build (Apple Development) asked for the keychain password at every handshake, both sides of a connection to itself.
+  public static var appLabel: String {
+    #if os(macOS)
+    if !usesOwnKeychain, let signer = signerTag { return "\(defaultLabel).\(signer)" }
+    #endif
+    return defaultLabel
+  }
+
   /// Loads the identity stored under `label`, creating it on first use.
-  public static func loadOrCreate(label: String = defaultLabel, name: String) throws -> DeviceIdentity {
+  public static func loadOrCreate(label: String = appLabel, name: String) throws -> DeviceIdentity {
     if let existing = try load(label: label) { return existing }
+    // The identity every login-keychain build used to share belongs to one of them; removing it needs no password.
+    if label == appLabel, label != defaultLabel { delete(label: defaultLabel) }
     return try create(label: label, name: name)
   }
+
+  #if os(macOS)
+  /// A short hash of this build's designated requirement, which the login keychain's access list holds for a key's
+  /// maker: the same for every build of one signing identity, and a new one per build when ad-hoc signed (a cdhash).
+  static let signerTag: String? = {
+    var code: SecCode?
+    var staticCode: SecStaticCode?
+    var requirement: SecRequirement?
+    var text: CFString?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+      SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+      SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess, let requirement,
+      SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text
+    else { return nil }
+    return SHA256.hash(data: Data((text as String).utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+  }()
+  #endif
 
   /// The app's own keychain group (its application identifier), so the key stays out of a group it shares with the
   /// other apps. Nil when this build can't use that keychain.
