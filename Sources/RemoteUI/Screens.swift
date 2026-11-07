@@ -253,7 +253,7 @@ struct SessionStatus: View {
         if session.hostKeyChanged {
           EmptyState(
             systemImage: "exclamationmark.shield", title: "\(hostName) isn't the device you connected to before",
-            message: reason
+            message: reason.map { "\($0)" }
           ) {
             EmptyView()
           } actions: {
@@ -261,7 +261,8 @@ struct SessionStatus: View {
               .buttonStyle(.kit)
           }
         } else {
-          EmptyState(systemImage: "display", title: "Disconnected", message: reason, status: .failed(reason))
+          EmptyState(
+            systemImage: "display", title: "Disconnected", message: reason.map { "\($0)" }, status: .failed(reason))
         }
       }
     }
@@ -310,7 +311,7 @@ public struct HostList: View {
     VStack(alignment: .leading, spacing: 16) {
       FormCard("Connect to", footer: directory.hosts.isEmpty ? Self.emptyFooter : nil) {
         ForEach(directory.hosts) { host in
-          FormRow(host.name, help: "On this network", systemImage: "desktopcomputer", hue: .blue) {
+          FormRow("\(host.name)", help: "On this network", systemImage: "desktopcomputer", hue: .blue) {
             Button("Connect") { connect(host) }.buttonStyle(.kitPrimary)
           }
         }
@@ -328,14 +329,16 @@ public struct HostList: View {
 
   #if os(Windows)
   // No DNS-SD browser here yet: hosts are typed in.
-  private static let emptyFooter = "Type the address of a Mac, PC or Linux desktop sharing its screen."
-  private static let addressHelp = "host:port"
+  private static var emptyFooter: LocalizedStringKey {
+    "Type the address of a Mac, PC or Linux desktop sharing its screen."
+  }
+  private static var addressHelp: LocalizedStringKey { "host:port" }
   #elseif os(Linux)
-  private static let emptyFooter = "Computers sharing their screen on this network show up here."
-  private static let addressHelp = "host:port, for a host Bonjour can't see"
+  private static var emptyFooter: LocalizedStringKey { "Computers sharing their screen on this network show up here." }
+  private static var addressHelp: LocalizedStringKey { "host:port, for a host Bonjour can't see" }
   #else
-  private static let emptyFooter = "Macs sharing their screen on this network show up here."
-  private static let addressHelp = "host:port, for a host Bonjour can't see"
+  private static var emptyFooter: LocalizedStringKey { "Macs sharing their screen on this network show up here." }
+  private static var addressHelp: LocalizedStringKey { "host:port, for a host Bonjour can't see" }
   #endif
 
   private func connectToAddress() {
@@ -367,7 +370,7 @@ public struct HostPanel: View {
         }
         FormRow("Source", help: "What viewers see", systemImage: "display", hue: .indigo) {
           KitPicker(
-            "Source", selection: $controller.source, options: HostController.Source.allCases.map { ($0.rawValue, $0) }
+            "Source", selection: $controller.source, options: HostController.Source.allCases.map { ($0.title, $0) }
           )
           .disabled(controller.isSharing)
         }
@@ -380,8 +383,7 @@ public struct HostPanel: View {
           ) {
             KitPicker(
               "Window", selection: $controller.windowID,
-              options: [(controller.source == .window ? "Choose…" : "The frontmost", UInt32?.none)]
-                + controller.windows.map { ($0.displayName, Optional($0.id)) }
+              options: windowOptions
             )
             .kitPickerMaxWidth(240)
             .disabled(controller.isSharing)
@@ -474,11 +476,30 @@ public struct HostPanel: View {
   private static let thisDeviceInSentence = "this computer"
   #endif
 
-  private var statusText: String {
+  private var windowOptions: [(LocalizedStringKey, UInt32?)] {
+    [(controller.source == .window ? "Choose…" : "The frontmost", nil)]
+      + controller.windows.map { ("\($0.displayName)", Optional($0.id)) }
+  }
+
+  private var statusText: LocalizedStringKey {
     switch controller.state {
-    case .idle: controller.isSharing ? "Waiting for a viewer on port \(controller.port ?? 0)" : "Off"
+    case .idle: controller.isSharing ? "Waiting for a viewer on port \(String(controller.port ?? 0))" : "Off"
     case .pairing(let viewer, _): "\(viewer) wants to connect"
-    case .streaming(let viewer, let info): "\(viewer) is watching · \(info.width)×\(info.height) \(info.codec)"
+    case .streaming(let viewer, let info):
+      "\(viewer) is watching · \(info.width)×\(info.height) \(String(describing: info.codec))"
+    }
+  }
+}
+
+extension HostController.Source {
+  /// The source's name in the picker, a key (its raw value is also an id).
+  fileprivate var title: LocalizedStringKey {
+    switch self {
+    case .display: "Display"
+    case .window: "One window"
+    case .anyWindow: "Any window"
+    case .testPattern: "Test pattern"
+    case .demo: "Demo app"
     }
   }
 }
