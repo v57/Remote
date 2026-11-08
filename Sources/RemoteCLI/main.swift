@@ -6,6 +6,7 @@
 //   remote-cli <host:port> [options] --script <file>    one command per line, `#` comments, `-` reads stdin
 //   remote-cli --browse [seconds]                       lists the hosts on the local network (Bonjour)
 //   remote-cli serve <host:port> [options]              an MCP server on stdio for agents (Serve.swift)
+//   remote-cli --ios <udid|name> [command ...]          an iPhone or iPad through the device agent (Device.swift)
 //
 // `remote-cli --help` lists the commands.
 #if os(macOS)
@@ -38,6 +39,7 @@ func buildID() -> String {
 }
 
 setvbuf(stdout, nil, _IOLBF, 0)
+if CommandLine.arguments.dropFirst().first == "--ios" { runDevice(Array(CommandLine.arguments.dropFirst(2))) }
 if CommandLine.arguments.dropFirst().first == "--browse" {
   // The app's HostBrowser: print each host as it appears, then the list once the time is up.
   let seconds = CommandLine.arguments.dropFirst(2).first.flatMap(Double.init) ?? 5

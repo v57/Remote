@@ -6,6 +6,7 @@ import RemoteTransport
 let usage = """
   usage: remote-cli <host:port> [options] [command ...]
          remote-cli <host:port> [options] --script <file|->
+         remote-cli --ios <udid|name> [command ...]   an iPhone or iPad through the device agent (--ios x --help)
          remote-cli --browse [seconds]   the hosts on the local network, as the app lists them (default 5 s)
          remote-cli serve <host:port> [options]   an MCP server on stdio: one tool, remote, runs these commands
                                          in a session that stays open (and reconnects), pictures returned inline
