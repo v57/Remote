@@ -1,0 +1,24 @@
+{
+  "originHash" : "af62be338e3aaf53141895b0e4d8e0ef2a8018899d5bef1795e07b1cbca7ca82",
+  "pins" : [
+    {
+      "identity" : "component",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/v57/Component.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "fe973665e7ca3ee24e0bfd02007bb82bda696160"
+      }
+    },
+    {
+      "identity" : "platform",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/v57/Platform.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "0d9af9dd51dec3e28505d3e3777548ceaa6fddbe"
+      }
+    }
+  ],
+  "version" : 3
+}

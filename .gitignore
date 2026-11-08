@@ -35,9 +35,11 @@ AGENTS.md
 .hermes/
 KANBAN*.md
 
-# Package pins: the other v57 repositories follow GitHub's main until release (or the checkouts next to this
-# one, through <App>-Local.xcworkspace or V57_LOCAL=1), so nothing pins them
-/Remote.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+# Package pins: the .xcodeproj's Package.resolved is committed and a release builds from it alone (security audit
+# H2: release.sh's check). The -Local workspace and SwiftPM's own pins follow the checkouts next to this one
+# (V57_LOCAL=1) or GitHub's main, so they stay unpinned
+/Remote.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/*
+!/Remote.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 /Remote-Local.xcworkspace/xcshareddata/
 /.swiftpm/
 /App/.swiftpm/
