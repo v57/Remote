@@ -447,7 +447,7 @@ public struct HostPanel: View {
       }
     }
     .kitDialog(
-      "Allow \(shown?.deviceName ?? "this device") to connect to \(Self.thisDeviceInSentence)?",
+      "Allow \(shown?.deviceName ?? String(localized: "this device")) to connect to \(Self.thisDeviceInSentence)?",
       isPresented: Binding(
         get: { shown != nil },
         set: { if !$0, let shown { controller.pairing.answer(shown.id, grant: nil) } }),
@@ -466,14 +466,14 @@ public struct HostPanel: View {
 
   private var shown: RemoteHost.PairingRequest? { controller.pairing.shown }
 
-  private static let accessOptions: [(String, Grant)] = [("Full control", .fullControl), ("View only", .viewOnly)]
+  private static let accessOptions: [(LocalizedStringKey, Grant)] = [("Full control", .fullControl), ("View only", .viewOnly)]
 
   #if os(macOS)
-  private static let thisDevice = "This Mac"
-  private static let thisDeviceInSentence = "this Mac"
+  private static var thisDevice: String { String(localized: "This Mac") }
+  private static var thisDeviceInSentence: String { String(localized: "this Mac") }
   #else
-  private static let thisDevice = "This computer"
-  private static let thisDeviceInSentence = "this computer"
+  private static var thisDevice: String { String(localized: "This computer") }
+  private static var thisDeviceInSentence: String { String(localized: "this computer") }
   #endif
 
   private var windowOptions: [(LocalizedStringKey, UInt32?)] {
