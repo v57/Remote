@@ -219,6 +219,33 @@ struct WindowsSheet: View {
   }
 }
 
+/// A session's picture with input and nothing around it: no toolbar, no sheets, no ground of its own. For another
+/// app's pane (Code's preview shows a window of another device in it); until frames arrive the state shows over it
+/// as in `SessionView`, with the pairing code's buttons. Size it to the stream's proportions (`ViewerSession.state`'s
+/// `StreamInfo`).
+///
+/// ```swift
+/// let session = sessions.open(.address("studio-pc.local", port: 47990))
+/// SessionPicture(session: session)
+/// ```
+public struct SessionPicture: View {
+  let session: ViewerSession
+
+  public init(session: ViewerSession) {
+    self.session = session
+  }
+
+  public var body: some View {
+    ZStack {
+      RemoteVideoView(presenter: session.presenter, send: { session.send($0) })
+      if case .streaming = session.state {
+      } else {
+        SessionStatus(session: session)
+      }
+    }
+  }
+}
+
 /// The session's state until frames arrive, on a card over the picture: connecting, the pairing code to compare,
 /// starting, or why it closed.
 struct SessionStatus: View {
