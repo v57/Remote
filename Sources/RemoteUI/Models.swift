@@ -146,6 +146,12 @@ public final class ViewerSession: Identifiable {
   }
 
   /// Shows another of the host's windows in this stream.
+  /// Asks the host to resize the window shown to this size in points (a host sharing a window in place does; the
+  /// stream then follows with the window's new picture). Needs a grant with input.
+  public func resizeWindow(width: Int, height: Int) {
+    _ = viewer?.runJob("resize \(width)x\(height)pt")
+  }
+
   public func selectWindow(_ id: UInt32) {
     presenter.resetZoom()
     viewer?.selectWindow(id)
