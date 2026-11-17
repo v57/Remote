@@ -45,6 +45,19 @@ enum Device {
     return try DeviceIdentity.loadOrCreate(name: name)
   }
 
+  /// Hosts this device verified and viewers it let in, signed with this device's key in the vault. Where the vault
+  /// can't open, for this run only: nobody gets in on the strength of something this device can't check.
+  static let knownHosts: any TrustStore = VaultTrustRecords.store(scope: "hosts") ?? MemoryTrustStore()
+  static let trustedViewers: any TrustStore = VaultTrustRecords.store(scope: "viewers") ?? MemoryTrustStore()
+
+  /// The user's devices in the vault: another of them comes in with no code. Published the first time it's asked for.
+  static let keys: VaultDeviceKeys? = {
+    let keys = VaultDeviceKeys()
+    keys?.publish()
+    return keys
+  }()
+  #endif
+
   /// Runs `then`, first opening the window a device key that needs the user signs in if it has to: only for what the user
   /// just clicked. A no still runs it: the proof or the remembered approval is left out, and the other side asks for a code.
   @MainActor static func whileSigning(_ reason: String, then: @escaping @MainActor () -> Void) {
@@ -58,19 +71,6 @@ enum Device {
       then()
     #endif
   }
-
-  /// Hosts this device verified and viewers it let in, signed with this device's key in the vault. Where the vault
-  /// can't open, for this run only: nobody gets in on the strength of something this device can't check.
-  static let knownHosts: any TrustStore = VaultTrustRecords.store(scope: "hosts") ?? MemoryTrustStore()
-  static let trustedViewers: any TrustStore = VaultTrustRecords.store(scope: "viewers") ?? MemoryTrustStore()
-
-  /// The user's devices in the vault: another of them comes in with no code. Published the first time it's asked for.
-  static let keys: VaultDeviceKeys? = {
-    let keys = VaultDeviceKeys()
-    keys?.publish()
-    return keys
-  }()
-  #endif
 }
 
 /// One connection to a host, as the screens see it.
