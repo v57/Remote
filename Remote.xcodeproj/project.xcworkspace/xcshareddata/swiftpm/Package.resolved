@@ -2,6 +2,15 @@
   "originHash" : "af62be338e3aaf53141895b0e4d8e0ef2a8018899d5bef1795e07b1cbca7ca82",
   "pins" : [
     {
+      "identity" : "channelswift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/v57/ChannelSwift.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "cbc8f108e6d0de1e7cf866a4a9dff099e1868f37"
+      }
+    },
+    {
       "identity" : "component",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/v57/Component.git",
@@ -11,12 +20,30 @@
       }
     },
     {
+      "identity" : "hubservice",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/v57/HubService.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "4cb8f0aa9e9554c509e8320830cd15cca57c604a"
+      }
+    },
+    {
       "identity" : "platform",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/v57/Platform.git",
       "state" : {
         "branch" : "main",
         "revision" : "0d9af9dd51dec3e28505d3e3777548ceaa6fddbe"
+      }
+    },
+    {
+      "identity" : "vault",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/v57/Vault.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "75daa91260c8f5d889e68a643145963da5574b55"
       }
     }
   ],
