@@ -208,6 +208,7 @@ public final class ViewerSession: Identifiable {
         Task { @MainActor in
           self?.state = state
           if case .streaming(let info) = state {
+            if let host = self?.host { RecentHosts.shared.note(host) }
             presenter.setSource(CGSize(width: Int(info.sourceWidth), height: Int(info.sourceHeight)))
           }
         }
@@ -523,13 +524,19 @@ public final class HostController {
 @Observable
 public final class SessionStore {
   private var sessions: [UUID: ViewerSession] = [:]
+  /// The order they were opened in.
+  private var order: [UUID] = []
 
   public init() {}
+
+  /// The open sessions, oldest first: connecting, streaming, or closed with their window still up.
+  public var all: [ViewerSession] { order.compactMap { sessions[$0] } }
 
   /// Starts connecting to `host`; `window` asks for that window as its own stream.
   public func open(_ host: DiscoveredHost, window: UInt32 = 0) -> ViewerSession {
     let session = ViewerSession(host: host, window: window)
     sessions[session.id] = session
+    order.append(session.id)
     Device.whileSigning("show \(host.name) this is your device") { session.start() }
     return session
   }
@@ -537,6 +544,7 @@ public final class SessionStore {
   public func session(_ id: UUID) -> ViewerSession? { sessions[id] }
 
   public func close(_ id: UUID) {
+    order.removeAll { $0 == id }
     sessions.removeValue(forKey: id)?.close()
   }
 }

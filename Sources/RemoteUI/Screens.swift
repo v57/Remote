@@ -330,6 +330,7 @@ struct StatsBadge: View {
 public struct HostList: View {
   @State private var directory = HostDirectory()
   @State private var address = ""
+  private var recents: RecentHosts { .shared }
   let connect: (DiscoveredHost) -> Void
 
   public init(connect: @escaping (DiscoveredHost) -> Void) {
@@ -338,6 +339,12 @@ public struct HostList: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 16) {
+      // The hosts last streamed from, hidden until there is one.
+      if !recents.entries.isEmpty {
+        FormCard("Recent") {
+          ForEach(recents.entries) { entry in recentRow(entry, isMostRecent: entry.id == recents.entries.first?.id) }
+        }
+      }
       FormCard("Connect to", footer: directory.hosts.isEmpty ? Self.emptyFooter : nil) {
         ForEach(directory.hosts) { host in
           FormRow("\(host.name)", help: "On this network", systemImage: "desktopcomputer", hue: .blue) {
@@ -370,11 +377,88 @@ public struct HostList: View {
   private static var addressHelp: LocalizedStringKey { "host:port, for a host Bonjour can't see" }
   #endif
 
+  /// A recent host: whether it is on the network now (what the directory found, nothing is asked of the host) and
+  /// when it last streamed. It connects as a found host does; the last one says Reconnect. One that was found on the
+  /// network and isn't there now has no button: only its address would reach it.
+  @ViewBuilder private func recentRow(_ entry: RecentHosts.Entry, isMostRecent: Bool) -> some View {
+    let found = directory.hosts.first { $0.id == entry.id }
+    let target = found ?? entry.port.map { DiscoveredHost.address(entry.name, port: $0) }
+    let when = entry.lastConnected.formatted(.relative(presentation: .named))
+    let help =
+      if entry.port != nil, found == nil {
+        String(localized: "Address · connected \(when)")
+      } else if found != nil {
+        String(localized: "On this network · connected \(when)")
+      } else {
+        String(localized: "Not on this network · connected \(when)")
+      }
+    FormRow(entry.name, help: help, systemImage: entry.port == nil ? "desktopcomputer" : "network", hue: .gray) {
+      if let target {
+        if isMostRecent {
+          Button("Reconnect") { connect(target) }.buttonStyle(.kitPrimary)
+        } else {
+          Button("Connect") { connect(target) }.buttonStyle(.kit)
+        }
+      }
+    }
+    .titleAccessory {
+      // An address isn't looked for, so it has no dot.
+      if entry.port == nil || found != nil { StatusDot(hue: found != nil ? .green : .gray, isHollow: found == nil) }
+    }
+  }
+
   private func connectToAddress() {
     let parts = address.split(separator: ":")
     guard let host = parts.first else { return }
     let port = parts.count > 1 ? UInt16(parts[1]) ?? 47_990 : 47_990
     connect(.address(String(host), port: port))
+  }
+}
+
+/// The sessions open now, as a card over the host list: each stream's title, with what it is doing (connecting,
+/// comparing codes, streaming at its size, or why it closed). Nothing while there are none.
+public struct SessionList: View {
+  let sessions: SessionStore
+
+  public init(sessions: SessionStore) {
+    self.sessions = sessions
+  }
+
+  public var body: some View {
+    if !sessions.all.isEmpty {
+      FormCard("Sessions") {
+        ForEach(sessions.all) { session in
+          FormRow(
+            session.title, help: Self.detail(session), systemImage: "display", hue: .blue, status: Self.status(session)
+          ) { EmptyView() }
+        }
+      }
+    }
+  }
+
+  private static func status(_ session: ViewerSession) -> WorkStatus {
+    switch session.state {
+    case .connecting, .pairing, .waitingForStream: .working()
+    case .streaming: .idle
+    case .closed(let reason): .failed(reason)
+    }
+  }
+
+  private static func detail(_ session: ViewerSession) -> String {
+    // A window's stream is titled by the window: say whose it is.
+    let host = session.title == session.host.name ? [] : [session.host.name]
+    let state =
+      switch session.state {
+      case .connecting: String(localized: "Connecting…")
+      case .pairing: String(localized: "Comparing codes")
+      case .waitingForStream: String(localized: "Starting the stream…")
+      case .streaming(let info):
+        session.grant?.input == false
+          ? String(localized: "Streaming \(info.width)×\(info.height), view only")
+          : String(localized: "Streaming \(info.width)×\(info.height)")
+      case .closed(let reason): reason ?? String(localized: "Disconnected")
+      }
+    return (host + [state]).joined(separator: " · ")
   }
 }
 

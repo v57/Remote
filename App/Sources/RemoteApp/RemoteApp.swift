@@ -29,7 +29,8 @@ public struct RemoteApp: App {
   }
 }
 
-/// The main window: sharing this Mac, then the hosts to connect to, as a column of form cards on the panel ground.
+/// The main window: sharing this Mac, the sessions open now, then the hosts to connect to, as a column of form cards
+/// on the panel ground.
 struct HomeView: View {
   let host: HostController
   let sessions: SessionStore
@@ -39,6 +40,7 @@ struct HomeView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         HostPanel(controller: host)
+        SessionList(sessions: sessions)
         HostList { connect($0) }
       }
       .padding(24)
