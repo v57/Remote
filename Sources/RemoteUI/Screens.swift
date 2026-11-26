@@ -32,7 +32,7 @@ public struct SessionView: View {
     ZStack {
       RemoteVideoView(
         presenter: session.presenter, send: { session.send($0) }, showsKeyboard: showsKeyboard, touchMode: touchMode,
-        usesRightButton: usesRightButton
+        usesRightButton: usesRightButton, screenChanged: { session.setScreen(maxDimension: $0) }
       )
       .ignoresSafeArea()
       if case .streaming(let info) = session.state {
@@ -237,7 +237,9 @@ public struct SessionPicture: View {
 
   public var body: some View {
     ZStack {
-      RemoteVideoView(presenter: session.presenter, send: { session.send($0) })
+      RemoteVideoView(
+        presenter: session.presenter, send: { session.send($0) },
+        screenChanged: { session.setScreen(maxDimension: $0) })
       if case .streaming = session.state {
       } else {
         SessionStatus(session: session)

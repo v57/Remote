@@ -13,6 +13,9 @@ struct RemoteVideoView {
   var touchMode = TouchMode.touch
   /// In touch mode, taps and drags use the right button.
   var usesRightButton = false
+  /// The longest side, in pixels, of the screen the picture is on, when it's first known and each time it changes
+  /// (iPhone and iPad: an iPhone Duo's lit screen, an external display).
+  var screenChanged: (Int) -> Void = { _ in }
 }
 
 /// How fingers on a touch screen control the host.
@@ -210,11 +213,13 @@ extension RemoteVideoView: UIViewRepresentable {
   func makeUIView(context: Context) -> VideoInputView {
     let view = VideoInputView(presenter: presenter)
     view.send = send
+    view.screenChanged = screenChanged
     return view
   }
 
   func updateUIView(_ view: VideoInputView, context: Context) {
     view.send = send
+    view.screenChanged = screenChanged
     view.setKeyboard(visible: showsKeyboard)
     view.mode = touchMode
     view.usesRightButton = usesRightButton
@@ -227,6 +232,9 @@ extension RemoteVideoView: UIViewRepresentable {
 final class VideoInputView: UIView {
   let presenter: FramePresenter
   var send: (InputEvent) -> Void = { _ in }
+  var screenChanged: (Int) -> Void = { _ in }
+  /// The screen's longest side last reported, in pixels.
+  private var screenDimension = 0
   private var lastScroll: CGPoint = .zero
   private let keyboard = KeyboardProxy()
 
@@ -309,6 +317,17 @@ final class VideoInputView: UIView {
     super.layoutSubviews()
     presenter.layout(in: bounds, scale: window?.screen.nativeScale ?? traitCollection.displayScale)
     placeCursor()
+    reportScreen()
+  }
+
+  /// The window's own screen, not `UIScreen.main`: on an iPhone Duo that stays the outer screen while the window is
+  /// on the unfolded inner one. A fold or a move to another display resizes the window, which lays this view out.
+  private func reportScreen() {
+    guard let size = window?.windowScene?.screen.nativeBounds.size else { return }
+    let dimension = Int(max(size.width, size.height))
+    guard dimension > 0, dimension != screenDimension else { return }
+    screenDimension = dimension
+    screenChanged(dimension)
   }
 
   private var mapping: VideoMapping { presenter.mapping(in: bounds) }
@@ -572,6 +591,7 @@ final class VideoInputView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     becomeFirstResponder()
+    reportScreen()
   }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {

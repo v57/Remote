@@ -87,7 +87,11 @@ public final class RemoteViewer: @unchecked Sendable {
   private var statsStart = Clock.now()
   private var stats = Stats()
   private var state: State = .connecting
-  public let maxDimension: Int
+  /// The longest side of the screen the stream shows on, in pixels: the most worth asking the host for.
+  public var maxDimension: Int { lock.withLock { screenDimension } }
+  private var screenDimension: Int
+  /// The size the last hello carried: a screen that changed since goes out once the session starts.
+  private var helloDimension = 0
   public let maxFPS: Int
   /// What the decoder takes, offered to the host in order of preference.
   public let codecs: [VideoCodec]
@@ -136,7 +140,7 @@ public final class RemoteViewer: @unchecked Sendable {
     self.connection = connection
     self.trust = trust
     self.hostKey = hostKey
-    self.maxDimension = maxDimension
+    screenDimension = maxDimension
     self.maxFPS = maxFPS
     decoder = makeDecoder(
       { [weak self] frame in self?.decoded(frame) },
@@ -204,6 +208,8 @@ public final class RemoteViewer: @unchecked Sendable {
   /// A new session on the host (also one that started over after a reconnect) gets this stream's wishes again.
   private func startSession() {
     let (settings, viewport, inputMode) = lock.withLock { (settings, viewport, inputMode) }
+    let screen = lock.withLock { screenDimension != helloDimension ? screenDimension : nil }
+    if let screen { sendMessage(.screen(maxDimension: UInt16(screen))) }
     if settings != .automatic { sendMessage(.streamSettings(settings)) }
     if !viewport.isFull { sendMessage(.viewport(viewport)) }
     if let inputMode { sendMessage(.inputMode(inputMode)) }
@@ -221,6 +227,24 @@ public final class RemoteViewer: @unchecked Sendable {
 
   /// The link the session uses now.
   public var currentLink: any Connection { lock.withLock { connection } }
+
+  /// The stream shows on another screen now (a foldable phone opened or closed, the window moved to another
+  /// display): `maxDimension` is its longest side in pixels. The host sizes the stream for it, and a session that
+  /// starts over says so in its hello.
+  public func setScreen(maxDimension: Int) {
+    let dimension = min(max(maxDimension, 1), Int(UInt16.max))
+    let inSession = lock.withLock { () -> Bool in
+      guard screenDimension != dimension else { return false }
+      screenDimension = dimension
+      // Before the session starts the hello, or `startSession`, carries it.
+      switch state {
+      case .waitingForStream, .streaming: return true
+      case .connecting, .pairing, .closed: return false
+      }
+    }
+    remoteLog("viewer", "screen \(dimension)\(inSession ? "" : " (for the hello)")")
+    if inSession { sendMessage(.screen(maxDimension: UInt16(dimension))) }
+  }
 
   /// Resolution, bitrate cap, frame rate and codec for this stream (0 or nil: automatic).
   public func setSettings(_ new: StreamSettings) {
@@ -454,8 +478,8 @@ public final class RemoteViewer: @unchecked Sendable {
     case .inputMode(let mode):
       remoteLog("viewer", "input mode \(mode)")
       onInputMode?(mode)
-    case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .listWindows,
-      .selectWindow, .job:
+    case .hello, .requestKeyframe, .input, .ping, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .screen,
+      .listWindows, .selectWindow, .job:
       break
     }
   }
@@ -464,6 +488,7 @@ public final class RemoteViewer: @unchecked Sendable {
     let own = currentLink.localFingerprint
     let nonce = PairingCode.nonce()
     let (hostFingerprint, needsCode) = lock.withLock { () -> (String, Bool) in
+      helloDimension = screenDimension
       helloNeededCode = !hostVerified
       self.nonce = nonce
       hostCommitment = nil

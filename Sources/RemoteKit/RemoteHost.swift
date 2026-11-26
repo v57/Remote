@@ -247,6 +247,8 @@ public final class RemoteHost: @unchecked Sendable {
     /// What the viewer asked for: its settings, the part of the source it shows (empty: hidden, so paused), and the
     /// window (0: what the host shares).
     var viewerSettings = StreamSettings.automatic
+    /// The viewer's screen when it changed after the hello (`ControlMessage.screen`): its longest side in pixels.
+    var viewerScreen: Int?
     /// The input mode the viewer picked for this session (nil: the host's default).
     var inputMode: InputMode?
     var viewport = NormalizedRect.full
@@ -538,6 +540,14 @@ public final class RemoteHost: @unchecked Sendable {
         apply(settings)
       case .viewport(let rect):
         show(rect)
+      case .screen(let maxDimension):
+        guard maxDimension > 0 else { break }
+        remoteLog("host", "viewer screen: \(maxDimension)")
+        // The capture's size follows the same way a change of the viewer's settings does.
+        apply(lock.withLock {
+          viewerScreen = Int(maxDimension)
+          return viewerSettings
+        })
       case .listWindows:
         send(.windows(host.windowSources?.list() ?? []))
       case .selectWindow(let id):
@@ -772,7 +782,7 @@ public final class RemoteHost: @unchecked Sendable {
     /// host's defaults within the viewer's screen; the region it shows.
     private func captureSettings() -> CaptureSettings {
       let config = host.configuration
-      let screen = Int(hello?.maxDimension ?? 2560)
+      let screen = viewerScreen ?? Int(hello?.maxDimension ?? 2560)
       let fps = viewerSettings.fps > 0 ? Int(viewerSettings.fps) : min(config.fps, Int(hello?.maxFPS ?? 60))
       let dimension =
         viewerSettings.maxDimension > 0 ? min(Int(viewerSettings.maxDimension), 3840) : min(config.maxDimension, screen)

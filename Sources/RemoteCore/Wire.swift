@@ -188,7 +188,9 @@ public struct Grant: Sendable, Hashable, Codable {
   public func allows(_ message: ControlMessage) -> Bool {
     switch message {
     case .hello, .pairing, .ping, .pong, .bye: true
-    case .requestKeyframe, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .listWindows, .selectWindow: view
+    case .requestKeyframe, .ackLTR, .lossReport, .nack, .streamSettings, .viewport, .screen, .listWindows,
+      .selectWindow:
+      view
     case .input, .inputMode: input
     case .job: jobs && view
     case .streamStarted, .links, .windows, .jobData, .jobResult: false  // only a host sends these
@@ -404,6 +406,10 @@ public enum ControlMessage: Sendable, Equatable {
   case streamSettings(StreamSettings)
   /// The part of the source the viewer shows: only that is sent, at full detail. Empty pauses the stream.
   case viewport(NormalizedRect)
+  /// The longest side, in pixels, of the screen the viewer shows the stream on now (viewer → host), in place of
+  /// `Hello.maxDimension`: a foldable phone's lit screen changes, and a window moves to another display. A host from
+  /// before this message drops it and keeps the hello's size.
+  case screen(maxDimension: UInt16)
   /// The viewer asks which windows it may pick; the host answers with `windows` (empty when it shares one thing).
   case listWindows
   case windows([WindowInfo])
@@ -533,7 +539,7 @@ public struct WireReader {
 extension ControlMessage {
   enum Tag: UInt8 {
     case hello = 1, pairing, streamStarted, requestKeyframe, input, ping, pong, bye, ackLTR, lossReport, links, nack, streamSettings, viewport, listWindows, windows,
-      selectWindow, job, jobData, jobResult, inputMode
+      selectWindow, job, jobData, jobResult, inputMode, screen
   }
 
   public func encoded() -> Data {
@@ -587,6 +593,9 @@ extension ControlMessage {
     case .viewport(let rect):
       w.u8(Tag.viewport.rawValue)
       w.rect(rect)
+    case .screen(let maxDimension):
+      w.u8(Tag.screen.rawValue)
+      w.u16(maxDimension)
     case .listWindows:
       w.u8(Tag.listWindows.rawValue)
     case .windows(let list):
@@ -716,6 +725,7 @@ extension ControlMessage {
       let codec = VideoCodec(rawValue: try r.u8())
       self = .streamSettings(StreamSettings(maxDimension: dimension, maxBitrate: bitrate, fps: fps, codec: codec))
     case .viewport: self = .viewport(try r.rect())
+    case .screen: self = .screen(maxDimension: try r.u16())
     case .listWindows: self = .listWindows
     case .windows:
       var list: [WindowInfo] = []

@@ -105,6 +105,8 @@ public final class ViewerSession: Identifiable {
   private var linkFinder: WiredLinkFinder?
   #endif
   private let window: UInt32
+  /// The longest side of the screen the picture is on, in pixels, once its view said.
+  private var screenDimension: Int?
   private var viewportTask: Task<Void, Never>?
 
   /// `window` asks the host for that window (0: what it shares).
@@ -192,13 +194,13 @@ public final class ViewerSession: Identifiable {
   func start() {
     do {
       #if os(Linux) || os(Windows)
-      let viewer = try NativeRemote.viewer(for: host, window: window, maxDimension: Self.maxDimension)
+      let viewer = try NativeRemote.viewer(for: host, window: window, maxDimension: maxDimension)
       #else
       let identity = try Device.identity()
       let connection = QUICTransport.connect(to: host.endpoint, identity: identity)
       let viewer = RemoteViewer(
         deviceName: Device.name, connection: connection, trust: Device.knownHosts,
-        hostKey: host.id, maxDimension: Self.maxDimension, window: window)
+        hostKey: host.id, maxDimension: maxDimension, window: window)
       #endif
       let presenter = presenter
       viewer.onFrame = { presenter.present($0) }
@@ -267,8 +269,20 @@ public final class ViewerSession: Identifiable {
     viewer = nil
   }
 
-  /// The longest side of this device's screen in pixels, as the most worth streaming.
-  static var maxDimension: Int {
+  /// The picture's view says which screen it is on (iPhone and iPad), when it first knows and when that changes: an
+  /// iPhone Duo opened or closed, the window on an external display. `maxDimension` is its longest side in pixels.
+  func setScreen(maxDimension: Int) {
+    let dimension = min(maxDimension, 3840)
+    screenDimension = dimension
+    viewer?.setScreen(maxDimension: dimension)
+  }
+
+  /// The most worth streaming: the screen the picture is on once its view said (`setScreen`), the device's before.
+  private var maxDimension: Int { screenDimension ?? Self.deviceMaxDimension }
+
+  /// The longest side of this device's screen in pixels. On iPhone and iPad only a first guess for a session that
+  /// connects before its picture is in a window: `UIScreen.main` is an iPhone Duo's outer screen whichever is lit.
+  private static var deviceMaxDimension: Int {
     #if os(macOS)
     let size = NSScreen.main.map { $0.frame.size.applying(.init(scaleX: $0.backingScaleFactor, y: $0.backingScaleFactor)) }
     #elseif canImport(UIKit)

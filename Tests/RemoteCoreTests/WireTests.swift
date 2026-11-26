@@ -12,6 +12,7 @@ import Testing
       .hello(Hello(role: .viewer, deviceName: "remote-cli", codecs: [.hevc], tokenProof: Data([1, 2, 3]), needsCode: true, commitment: Data([4, 5]), deviceProof: DeviceProof(publicKey: Data([6]), signature: Data([7])), paused: true)),
       .streamSettings(StreamSettings(maxDimension: 1920, maxBitrate: 12_000_000, fps: 30, codec: .h264)),
       .streamSettings(.automatic),
+      .screen(maxDimension: 2853),
       .viewport(NormalizedRect(x: 0.2, y: 0.4, width: 0.6, height: 0.2)),
       .viewport(.none),
       .listWindows,

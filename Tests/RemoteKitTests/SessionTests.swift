@@ -408,6 +408,27 @@ final class PairingRequests: @unchecked Sendable {
     viewer.close()
   }
 
+  /// An iPhone Duo opening or closing, or the window on another display: the capture follows the screen the viewer
+  /// shows the stream on, and its own settings still win.
+  @Test func viewerScreenChangeResizesTheStream() async {
+    let sources = Sources()
+    let host = makeHost(sources: sources)
+    let (viewer, probe) = connect(host)
+    #expect(await waitUntil { probe.frames.count >= 10 })
+    viewer.setScreen(maxDimension: 1000)
+    #expect(await waitUntil { sources.all(0).first?.updates.last?.maxDimension == 1000 })
+    viewer.setScreen(maxDimension: 1500)
+    #expect(await waitUntil { sources.all(0).first?.updates.last?.maxDimension == 1500 })
+    #expect(viewer.maxDimension == 1500)
+    viewer.setSettings(StreamSettings(maxDimension: 1280, maxBitrate: 0, fps: 0, codec: nil))
+    #expect(await waitUntil { sources.all(0).first?.updates.last?.maxDimension == 1280 })
+    viewer.setScreen(maxDimension: 900)
+    let before = probe.frames.count
+    #expect(await waitUntil { probe.frames.count >= before + 10 })
+    #expect(sources.all(0).first?.updates.last?.maxDimension == 1280)
+    viewer.close()
+  }
+
   @Test func viewportCropsAndHidingPauses() async {
     let sources = Sources()
     let host = makeHost(sources: sources)
