@@ -194,7 +194,7 @@ final class Agent {
         try touch([.init(down: p, up: 0.05)]) { $0.tap() }
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
       }
-      foreground().typeText(r.text ?? "")
+      typeText(r.text ?? "")
       return AgentResponse()
     case "key":
       guard let name = r.key else { throw AgentError("key needs a name") }
@@ -207,7 +207,7 @@ final class Agent {
         XCUIKeyboardKey.tab.rawValue: "\t", XCUIKeyboardKey.space.rawValue: " ",
       ]
       if flags.isEmpty, let text = typed[key] ?? (key.count == 1 ? key : nil) {
-        foreground().typeText(text)
+        typeText(text)
       } else {
         foreground().typeKey(key, modifierFlags: flags)
       }
@@ -246,6 +246,13 @@ final class Agent {
   // MARK: - Apps and the screen
 
   /// The app commands go to when it's in front, otherwise SpringBoard (the home screen, or after `home`).
+  /// Text to the focused field: through the synthesizer, which doesn't wait for the app to go idle, else `typeText`.
+  func typeText(_ text: String) {
+    let orientation = UIInterfaceOrientation.portrait.rawValue
+    if request?.coordinates != true, (try? XCTPrivate.type(text, orientation: orientation)) == true { return }
+    foreground().typeText(text)
+  }
+
   func foreground() -> XCUIApplication {
     if bundle != Agent.springboardID, app.state == .runningForeground { return app }
     return springboard

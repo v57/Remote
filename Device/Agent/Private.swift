@@ -66,6 +66,11 @@ enum XCTPrivate {
       unsafeBitCast(path.method(for: lift), to: Lift.self)(path, lift, touch.up)
       unsafeBitCast(record2.method(for: add), to: Add.self)(record2, add, path)
     }
+    return try synthesize(record2)
+  }
+
+  /// Plays a synthesized event record and waits for it (30 s at most). False when there's no synthesizer.
+  private static func synthesize(_ record: AnyObject) throws -> Bool {
     let device = XCUIDevice.shared as NSObject
     guard let synthesizer = device.perform(NSSelectorFromString("eventSynthesizer"))?.takeUnretainedValue() as? NSObject
     else { return false }
@@ -79,12 +84,39 @@ enum XCTPrivate {
     }
     typealias Synthesize = @convention(c) (AnyObject, Selector, AnyObject, AnyObject) -> Void
     unsafeBitCast(synthesizer.method(for: synthesize), to: Synthesize.self)(
-      synthesizer, synthesize, record2, completion as AnyObject)
+      synthesizer, synthesize, record, completion as AnyObject)
     let deadline = Date().addingTimeInterval(30)
     while !result.done, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
     if let error = result.error { throw AgentError("touch failed: \(error.localizedDescription)") }
     if !result.done { throw AgentError("touch timed out") }
     return true
+  }
+
+  /// Types `text` into whatever has the keyboard focus, through the event synthesizer (WebDriverAgent's way).
+  /// `typeText` first waits for the app to go idle, which an app that keeps drawing never does (Shell's terminal,
+  /// with its blinking cursor, held each command for about a minute). Returns false when the private classes or
+  /// selectors aren't there.
+  static func type(_ text: String, orientation: Int, speed: Int = 60) throws -> Bool {
+    guard available, let pathClass = NSClassFromString("XCPointerEventPath") as? NSObject.Type,
+      let recordClass = NSClassFromString("XCSynthesizedEventRecord") as? NSObject.Type,
+      let blank = make(pathClass), let record = make(recordClass)
+    else { return false }
+    let initText = NSSelectorFromString("initForTextInput")
+    let typeSelector = NSSelectorFromString("typeText:atOffset:typingSpeed:shouldRedact:")
+    let initRecord = NSSelectorFromString("initWithName:interfaceOrientation:")
+    guard blank.responds(to: initText), blank.responds(to: typeSelector) else { return false }
+    typealias Init = @convention(c) (AnyObject, Selector) -> AnyObject
+    typealias TypeText = @convention(c) (AnyObject, Selector, NSString, Double, UInt, Bool) -> Void
+    typealias InitRecord = @convention(c) (AnyObject, Selector, NSString, Int) -> AnyObject
+    typealias Add = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+    let path = unsafeBitCast(blank.method(for: initText), to: Init.self)(blank, initText)
+    unsafeBitCast(path.method(for: typeSelector), to: TypeText.self)(
+      path, typeSelector, text as NSString, 0, UInt(speed), false)
+    let record2 = unsafeBitCast(record.method(for: initRecord), to: InitRecord.self)(
+      record, initRecord, "remote-cli type" as NSString, orientation)
+    let add = NSSelectorFromString("addPointerEventPath:")
+    unsafeBitCast(record2.method(for: add), to: Add.self)(record2, add, path)
+    return try synthesize(record2)
   }
 
   private static func make(_ type: NSObject.Type) -> NSObject? {
