@@ -41,7 +41,10 @@ let deviceUsage = """
     drag <target> <target> [hold <s>]   press, hold, move, hold, release (reorders, sliders)
     scroll dy [dx] [at <target>]        a slow drag in points that stops where it ends (positive dy moves the
                                         content down, as on a Mac)
-    type <text>                         into the focused field ("..." for edge spaces and \\n)
+    type <text>                         into the focused field ("..." for edge spaces and \\n); arrives as a
+                                        hardware keyboard's, so the software keyboard goes away
+    tapkeys <text>                      the same by tapping the software keyboard's keys (shift and the number and
+                                        symbol layers as needed): the keyboard stays up, for screen recordings
     key <name> [cmd shift option control] | key cmd+a   return tab escape space delete up down left right ...
     elements [system] [all]             @n role "label" id=… value=… x,y wxh pt (system: SpringBoard's; all:
                                         unnamed and off-screen ones too)
@@ -162,12 +165,12 @@ struct DeviceCommand {
         r["target"] = try target()
       }
       try done()
-    case "type":
+    case "type", "tapkeys":
       let trimmed = line.trimmingCharacters(in: .whitespaces)
       guard trimmed.count > verb.count + 1 else { throw Failure("usage: type <text>") }
       var text = String(trimmed.dropFirst(verb.count + 1).drop(while: { $0 == " " || $0 == "\t" }))
       if text.count >= 2, text.hasPrefix("\""), text.hasSuffix("\"") { text = try Command.unescape(text) }
-      r = ["verb": "type", "text": text]
+      r = ["verb": verb, "text": text]
     case "key":
       let words = rest.flatMap { $0.text.split(separator: "+").map(String.init) }
       let modifiers = ["cmd", "command", "shift", "option", "alt", "control", "ctrl"]

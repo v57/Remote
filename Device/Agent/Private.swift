@@ -92,31 +92,26 @@ enum XCTPrivate {
     return true
   }
 
-  /// Types `text` into whatever has the keyboard focus, through the event synthesizer (WebDriverAgent's way).
-  /// `typeText` first waits for the app to go idle, which an app that keeps drawing never does (Shell's terminal,
-  /// with its blinking cursor, held each command for about a minute). Returns false when the private classes or
-  /// selectors aren't there.
-  static func type(_ text: String, orientation: Int, speed: Int = 60) throws -> Bool {
-    guard available, let pathClass = NSClassFromString("XCPointerEventPath") as? NSObject.Type,
-      let recordClass = NSClassFromString("XCSynthesizedEventRecord") as? NSObject.Type,
-      let blank = make(pathClass), let record = make(recordClass)
-    else { return false }
-    let initText = NSSelectorFromString("initForTextInput")
-    let typeSelector = NSSelectorFromString("typeText:atOffset:typingSpeed:shouldRedact:")
-    let initRecord = NSSelectorFromString("initWithName:interfaceOrientation:")
-    guard blank.responds(to: initText), blank.responds(to: typeSelector) else { return false }
-    typealias Init = @convention(c) (AnyObject, Selector) -> AnyObject
-    typealias TypeText = @convention(c) (AnyObject, Selector, NSString, Double, UInt, Bool) -> Void
-    typealias InitRecord = @convention(c) (AnyObject, Selector, NSString, Int) -> AnyObject
-    typealias Add = @convention(c) (AnyObject, Selector, AnyObject) -> Void
-    let path = unsafeBitCast(blank.method(for: initText), to: Init.self)(blank, initText)
-    unsafeBitCast(path.method(for: typeSelector), to: TypeText.self)(
-      path, typeSelector, text as NSString, 0, UInt(speed), false)
-    let record2 = unsafeBitCast(record.method(for: initRecord), to: InitRecord.self)(
-      record, initRecord, "remote-cli type" as NSString, orientation)
-    let add = NSSelectorFromString("addPointerEventPath:")
-    unsafeBitCast(record2.method(for: add), to: Add.self)(record2, add, path)
-    return try synthesize(record2)
+  /// Stops XCTest from waiting for the app to go idle before each XCUI action and snapshot (WebDriverAgent's
+  /// `shouldWaitForQuiescence = NO`). An app that keeps drawing never goes idle: `typeText` into Shell's terminal,
+  /// with its blinking cursor, waited about a minute per command. `typeText` itself stays: it types on the software
+  /// keyboard, which the synthesizer's text events would hide (iOS takes them for a hardware keyboard).
+  /// Returns false when XCTest has neither method.
+  @discardableResult
+  static func skipQuiescence() -> Bool {
+    guard let process = NSClassFromString("XCUIApplicationProcess") else { return false }
+    var replaced = false
+    let twoFlags: @convention(block) (AnyObject, Bool, Bool) -> Void = { _, _, _ in }
+    let oneFlag: @convention(block) (AnyObject, Bool) -> Void = { _, _ in }
+    for (name, block) in [
+      ("waitForQuiescenceIncludingAnimationsIdle:isPreEvent:", twoFlags as AnyObject),
+      ("waitForQuiescenceIncludingAnimationsIdle:", oneFlag as AnyObject),
+    ] {
+      guard let method = class_getInstanceMethod(process, NSSelectorFromString(name)) else { continue }
+      method_setImplementation(method, imp_implementationWithBlock(block))
+      replaced = true
+    }
+    return replaced
   }
 
   private static func make(_ type: NSObject.Type) -> NSObject? {

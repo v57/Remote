@@ -36,6 +36,7 @@ final class DeviceAgent: XCTestCase {
     // A process that doesn't answer accessibility (Siri, at times) held every SpringBoard query for a minute.
     let timeout = Double(environment["REMOTE_AGENT_AX_TIMEOUT"] ?? "") ?? 1
     print("remote-device-agent accessibility timeout \(timeout) s: \(XCTPrivate.setAccessibilityTimeout(timeout) ? "set" : "not available")")
+    print("remote-device-agent idle waits: \(XCTPrivate.skipQuiescence() ? "off" : "on (not available)")")
     print("remote-device-agent touches: \(XCTPrivate.available ? "event synthesizer" : "XCUICoordinate")")
     let agent = Agent()
     var last = Date()
@@ -194,7 +195,10 @@ final class Agent {
         try touch([.init(down: p, up: 0.05)]) { $0.tap() }
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
       }
-      typeText(r.text ?? "")
+      foreground().typeText(r.text ?? "")
+      return AgentResponse()
+    case "tapkeys":
+      try tapKeys(r.text ?? "")
       return AgentResponse()
     case "key":
       guard let name = r.key else { throw AgentError("key needs a name") }
@@ -207,7 +211,7 @@ final class Agent {
         XCUIKeyboardKey.tab.rawValue: "\t", XCUIKeyboardKey.space.rawValue: " ",
       ]
       if flags.isEmpty, let text = typed[key] ?? (key.count == 1 ? key : nil) {
-        typeText(text)
+        foreground().typeText(text)
       } else {
         foreground().typeKey(key, modifierFlags: flags)
       }
@@ -246,11 +250,90 @@ final class Agent {
   // MARK: - Apps and the screen
 
   /// The app commands go to when it's in front, otherwise SpringBoard (the home screen, or after `home`).
-  /// Text to the focused field: through the synthesizer, which doesn't wait for the app to go idle, else `typeText`.
-  func typeText(_ text: String) {
-    let orientation = UIInterfaceOrientation.portrait.rawValue
-    if request?.coordinates != true, (try? XCTPrivate.type(text, orientation: orientation)) == true { return }
-    foreground().typeText(text)
+  /// Types `text` by tapping the software keyboard's keys, as a person does, so the keyboard stays up and shows each
+  /// key going down (a screen recording looks typed). `typeText` and the synthesizer's text events arrive as a
+  /// hardware keyboard's, which hides the software keyboard until a field is tapped again. Shift and the number and
+  /// symbol layers are switched as needed: the keys' labels follow the shift (`Q` when it's on) and the layer.
+  func tapKeys(_ text: String) throws {
+    var keys: [String: CGRect] = [:]
+    var stale = true
+    func load() throws {
+      keys = [:]
+      let keyboard = foreground().keyboards.firstMatch
+      guard keyboard.exists else { throw AgentError("no software keyboard: tap the field first") }
+      func walk(_ s: any XCUIElementSnapshot) {
+        if s.elementType == .key || s.elementType == .button, !s.frame.isEmpty {
+          if !s.label.isEmpty, keys[s.label] == nil { keys[s.label] = s.frame }
+          if !s.identifier.isEmpty { keys["#" + s.identifier] = s.frame }
+        }
+        s.children.forEach(walk)
+      }
+      walk(try keyboard.snapshot())
+      stale = false
+    }
+    // Keys go down in runs, one synthesized event each (an event per key took 0.6 s): 90 ms apart, 50 ms down.
+    var run: [CGPoint] = []
+    func flush() throws {
+      guard !run.isEmpty else { return }
+      let taps = run.enumerated().map { i, p in XCTPrivate.Touch(down: p, start: Double(i) * 0.09, up: Double(i) * 0.09 + 0.05) }
+      let points = run
+      run = []
+      try touch(taps) { _ in points.forEach { coordinate($0).tap() } }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+    }
+    func press(_ frame: CGRect) throws {
+      run.append(CGPoint(x: frame.midX, y: frame.midY))
+    }
+    func key(for c: Character) -> CGRect? {
+      switch c {
+      case " ": keys["space"]
+      case "\n", "\r": keys["#Return"] ?? keys["return"]
+      case "&": keys["ampersand"] ?? keys["&"]
+      default: keys[String(c)]
+      }
+    }
+    var shifted: Bool { keys.keys.contains { $0.count == 1 && $0.first!.isUppercase } }
+    var letters: Bool { keys.keys.contains { $0.count == 1 && $0.first!.isLetter && $0.first!.isASCII } }
+    var previous: Character?
+    for c in text {
+      defer { previous = c }
+      var switches = 0
+      while true {
+        if stale {
+          try flush()
+          try load()
+        }
+        if let frame = key(for: c) {
+          let wasShifted = shifted
+          try press(frame)
+          // A plain lowercase letter leaves the layout as it was; anything else may change it (shift goes off,
+          // autocapitalisation comes on after a sentence, the number layer returns to letters after a space).
+          // A space after a word keeps it too, unless it ends a sentence or leaves the number layer.
+          let plain = c.isLetter && c.isLowercase && !wasShifted
+          let wordSpace = c == " " && letters && !wasShifted && !(previous.map { ".!?\n".contains($0) } ?? true)
+          if !plain && !wordSpace { stale = true }
+          break
+        }
+        switches += 1
+        guard switches <= 4 else { throw AgentError("no key types \(String(reflecting: String(c))) on this keyboard") }
+        // Not on this layer: shift for the other case, else the number layer, then its symbols, then back.
+        let other = c.isUppercase ? c.lowercased() : c.uppercased()
+        let next: CGRect?
+        if c.isLetter, letters {
+          next = keys[other] != nil ? keys["shift"] : nil
+        } else if c.isLetter {
+          next = keys["#more"]
+        } else if letters {
+          next = keys["#more"]
+        } else {
+          next = keys["symbols"] ?? keys["numbers"]
+        }
+        guard let next else { throw AgentError("no key types \(String(reflecting: String(c))) on this keyboard") }
+        try press(next)
+        stale = true
+      }
+    }
+    try flush()
   }
 
   func foreground() -> XCUIApplication {
