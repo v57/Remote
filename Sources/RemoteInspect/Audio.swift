@@ -1,5 +1,8 @@
 import Foundation
 import RemoteCore
+#if canImport(Android)
+import Android
+#endif
 
 /// Sound in one piece: interleaved float samples from `start` (on `Clock`), gaps between chunks filled with silence.
 public struct AudioClip: Sendable {

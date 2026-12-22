@@ -2,6 +2,10 @@
 .build/
 .build-ios/
 build/
+.build-android/
+
+# msquic and OpenSSL for Android, built by Scripts/build-msquic-android.sh
+/Binary/
 
 # Xcode user state (scheme selection, breakpoints) — machine-local
 .swiftpm/xcode/xcuserdata/

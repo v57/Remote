@@ -6,13 +6,15 @@ import RemoteInput
 import RemoteKit
 import RemoteTransport
 
-#if !os(Linux) && !os(Windows)
+#if !os(Linux) && !os(Windows) && !os(Android)
 import RemoteVault
 #endif
 #if os(macOS)
 import AppKit
 #elseif canImport(UIKit)
 import UIKit
+#elseif os(Android)
+import SwiftUIPortability
 #endif
 
 /// This device's name and long-lived identity, shared by the host and the viewer.
@@ -24,6 +26,8 @@ enum Device {
     UIDevice.current.name
     #elseif os(Windows)
     ProcessInfo.processInfo.environment["COMPUTERNAME"] ?? ProcessInfo.processInfo.hostName
+    #elseif os(Android)
+    AndroidDevice.name
     #else
     ProcessInfo.processInfo.hostName
     #endif
@@ -61,7 +65,7 @@ enum Device {
   /// Runs `then`, first opening the window a device key that needs the user signs in if it has to: only for what the user
   /// just clicked. A no still runs it: the proof or the remembered approval is left out, and the other side asks for a code.
   @MainActor static func whileSigning(_ reason: String, then: @escaping @MainActor () -> Void) {
-    #if !os(Linux) && !os(Windows)
+    #if !os(Linux) && !os(Windows) && !os(Android)
       guard VaultDeviceKeys.mustAskBeforeSigning else { return then() }
       Task { @MainActor in
         await VaultDeviceKeys.confirmPresence(reason: reason)
@@ -101,7 +105,7 @@ public final class ViewerSession: Identifiable {
   }
   let presenter = FramePresenter()
   private var viewer: RemoteViewer?
-  #if !os(Linux) && !os(Windows)
+  #if !os(Linux) && !os(Windows) && !os(Android)
   private var linkFinder: WiredLinkFinder?
   #endif
   private let window: UInt32
@@ -193,7 +197,10 @@ public final class ViewerSession: Identifiable {
 
   func start() {
     do {
-      #if os(Linux) || os(Windows)
+      #if os(Android)
+      let viewer = try NativeRemote.viewer(
+        for: host, window: window, maxDimension: maxDimension, output: presenter.window)
+      #elseif os(Linux) || os(Windows)
       let viewer = try NativeRemote.viewer(for: host, window: window, maxDimension: maxDimension)
       #else
       let identity = try Device.identity()
@@ -223,7 +230,7 @@ public final class ViewerSession: Identifiable {
         }
       }
       viewer.onStats = { [weak self] stats in Task { @MainActor in self?.stats = stats } }
-      #if !os(Linux) && !os(Windows)
+      #if !os(Linux) && !os(Windows) && !os(Android)
       // Connected over Wi-Fi with a cable to the host: move to the cable (no loss, a fraction of the latency).
       // `RemoteStayOnLink` (Debug) keeps it where it is, to measure Wi-Fi.
       let stays = UserDefaults.standard.bool(forKey: "RemoteStayOnLink")
@@ -251,7 +258,7 @@ public final class ViewerSession: Identifiable {
       #endif
       viewer.start()
     } catch {
-      #if os(Linux) || os(Windows)
+      #if os(Linux) || os(Windows) || os(Android)
       state = .closed(reason: "Can't reach \(host.name): \(error)")
       #else
       state = .closed(reason: "This device has no identity: \(error)")
@@ -262,7 +269,7 @@ public final class ViewerSession: Identifiable {
   func send(_ event: InputEvent) { viewer?.send(event) }
 
   public func close() {
-    #if !os(Linux) && !os(Windows)
+    #if !os(Linux) && !os(Windows) && !os(Android)
     linkFinder?.stop()
     linkFinder = nil
     #endif

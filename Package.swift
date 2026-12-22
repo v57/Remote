@@ -13,7 +13,7 @@ func v57(_ name: String) -> Package.Dependency {
 
 let library: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 let ui: [SwiftSetting] = [.swiftLanguageMode(.v6), .defaultIsolation(MainActor.self)]
-#if os(Windows) || os(Linux)
+#if os(Windows) || os(Linux) || V57_ANDROID
 let isApple = false
 #else
 let isApple = true
@@ -140,6 +140,31 @@ targets += [
 ]
 products += [.library(name: "RemoteUI", targets: ["RemoteUI"])]
 dependencies += [v57("Component"), v57("SwiftUI"), v57("Platform")]
+#elseif V57_ANDROID
+// The Android viewer: msquic and OpenSSL built by Scripts/build-msquic-android.sh (not in git; run it once before the
+// first build for Android), MediaCodec drawing into a native view, and the identity sealed by the Android Keystore. The
+// app is the package in App/: SwiftUI's Android/scripts/build-app --package-path <App> --product RemoteAndroid.
+targets += [
+  .binaryTarget(name: "MsQuic", path: "Binary/MsQuic-android.artifactbundle"),
+  .target(name: "CRemoteQUIC", dependencies: ["MsQuic"], exclude: ["msquic"]),
+  .target(name: "RemoteQUIC", dependencies: ["RemoteKit", "CRemoteQUIC"], swiftSettings: library),
+  .target(name: "CRemoteAndroid", linkerSettings: [.linkedLibrary("mediandk"), .linkedLibrary("android")]),
+  .target(
+    name: "RemoteAndroid",
+    dependencies: [
+      "RemoteKit", "RemoteQUIC", "CRemoteAndroid", .product(name: "SecretService", package: "SwiftUI"),
+    ],
+    swiftSettings: library),
+  .target(
+    name: "RemoteUI",
+    dependencies: [
+      "RemoteKit", "RemoteAndroid", .product(name: "ComponentKit", package: "Component"),
+      .product(name: "SwiftUI", package: "SwiftUI"), .product(name: "SwiftUIPortability", package: "SwiftUI"),
+    ],
+    swiftSettings: ui),
+]
+products += [.library(name: "RemoteUI", targets: ["RemoteUI"])]
+dependencies += [v57("Component"), v57("SwiftUI"), v57("Platform")]
 #else
 targets += [
   // The user's devices and approvals in Vault (Apple platforms: the device key is the Secure Enclave's).
@@ -176,7 +201,7 @@ dependencies += [v57("Component"), v57("Platform"), v57("Vault")]
 
 #if !os(Windows)
 // Bonjour browsing (and advertising on Linux) through Platform's PlatformDiscovery: dns_sd on Apple platforms, the
-// avahi-daemon on Linux (`apt install libavahi-client-dev`).
+// avahi-daemon on Linux (`apt install libavahi-client-dev`), Android's NsdManager.
 for target in targets where target.name == "RemoteTransport" {
   target.dependencies.append(.product(name: "PlatformDiscovery", package: "Platform"))
 }

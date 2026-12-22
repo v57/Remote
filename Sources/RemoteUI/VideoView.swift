@@ -7,14 +7,16 @@ import SwiftUI
 struct RemoteVideoView {
   let presenter: FramePresenter
   let send: (InputEvent) -> Void
-  /// Shows the on-screen keyboard (iPhone and iPad).
+  /// Shows the on-screen keyboard (iPhone, iPad and Android).
   var showsKeyboard = false
-  /// What fingers on the screen do (iPhone and iPad; a real mouse or trackpad works the same in both).
+  /// What fingers on the screen do (iPhone, iPad and Android; a real mouse or trackpad works the same in both).
   var touchMode = TouchMode.touch
   /// In touch mode, taps and drags use the right button.
   var usesRightButton = false
+  /// The user put the on-screen keyboard away with the system's own button (Android).
+  var keyboardHidden: () -> Void = {}
   /// The longest side, in pixels, of the screen the picture is on, when it's first known and each time it changes
-  /// (iPhone and iPad: an iPhone Duo's lit screen, an external display).
+  /// (iPhone, iPad and Android: an iPhone Duo's lit screen, an external display).
   var screenChanged: (Int) -> Void = { _ in }
 }
 
@@ -676,7 +678,7 @@ final class KeyboardProxy: UIView, UIKeyInput {
     if owner?.forward(presses, down: false) != true { super.pressesEnded(presses, with: event) }
   }
 }
-#else
+#elseif !os(Android)  // AndroidVideoView.swift has Android's
 #if os(Linux)
 import RemoteLinux
 #else

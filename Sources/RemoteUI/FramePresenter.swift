@@ -10,6 +10,9 @@ import Observation
 import RemoteLinux
 #elseif os(Windows)
 import RemoteWindows
+#elseif os(Android)
+import RemoteAndroid
+import SwiftUI
 #endif
 #endif
 import Foundation
@@ -19,13 +22,14 @@ import RemoteCore
 /// (`MetalRenderer`), otherwise through an `AVSampleBufferDisplayLayer` with each frame marked to display immediately.
 /// `RemoteRenderer` (a default or environment variable, Debug) picks one to compare: `metalfx`, `bilinear` (Metal
 /// without MetalFX) or `layer`. On Linux the decoder's BGRA pictures become images `RemoteVideoView` draws
-/// (`output`).
+/// (`output`); on Android the decoder draws into `surface` itself, which this places.
 nonisolated final class FramePresenter: @unchecked Sendable {
   enum Renderer: String, Sendable {
     case metalFX = "MetalFX"
     case bilinear = "Bilinear"
     case layer = "Display layer"
     case image = "Image"
+    case mediaCodec = "MediaCodec"
   }
 
   let renderer: Renderer
@@ -34,6 +38,10 @@ nonisolated final class FramePresenter: @unchecked Sendable {
   private let metal: MetalRenderer?
   private let display: AVSampleBufferDisplayLayer?
   private var format: CMVideoFormatDescription?
+  #elseif os(Android)
+  /// The native view the picture and its raw input are in, and its window for the decoder.
+  @MainActor let surface = AndroidSurface()
+  let window = VideoWindow()
   #else
   /// The newest picture, for the view.
   @MainActor let output: VideoOutput
@@ -53,7 +61,13 @@ nonisolated final class FramePresenter: @unchecked Sendable {
   var onVisibleChange: (@Sendable (NormalizedRect) -> Void)?
   static let maxZoom = 8.0
 
-  #if !canImport(QuartzCore)
+  #if os(Android)
+  @MainActor init() {
+    renderer = .mediaCodec
+    let window = window
+    surface.onWindow = { window.set($0) }
+  }
+  #elseif !canImport(QuartzCore)
   @MainActor init() {
     renderer = .image
     output = VideoOutput()
@@ -231,6 +245,27 @@ nonisolated final class FramePresenter: @unchecked Sendable {
     if renderer.requiresFlushToResumeDecoding || renderer.status == .failed { renderer.flush() }
     renderer.enqueue(sample)
   }
+  #elseif os(Android)
+  var upscales: Bool { false }
+
+  /// Places the picture in the view (main thread), as `layout` does with the layer on Apple platforms.
+  @MainActor func layout(in bounds: CGRect) {
+    let map = mapping(in: bounds)
+    surface.contentFrame = map.rect(for: map.region)
+  }
+
+  /// Any thread: the frame is in the surface already.
+  func present(_ frame: VideoFrame) {
+    let changed = lock.withLock { () -> Bool in
+      let newSize = CGSize(width: frame.width, height: frame.height)
+      defer {
+        size = newSize
+        region = frame.region
+      }
+      return newSize != size || frame.region != region
+    }
+    if changed { onSizeChange?(CGSize(width: frame.width, height: frame.height)) }
+  }
   #else
   var upscales: Bool { false }
 
@@ -271,7 +306,7 @@ nonisolated final class FramePresenter: @unchecked Sendable {
   #endif
 }
 
-#if !canImport(QuartzCore)
+#if !canImport(QuartzCore) && !os(Android)
 /// The picture the Linux and Windows video view draws.
 @MainActor @Observable final class VideoOutput {
   var image: CGImage?

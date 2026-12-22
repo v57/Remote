@@ -3,7 +3,8 @@ import PackageDescription
 
 // The Remote apps, all of them but their entry points: Remote.xcodeproj (at the repository's root) builds
 // Sources/Remote/RemoteMain.swift into the Mac app and Sources/RemoteMobile/RemoteMobileMain.swift into the iPhone and
-// iPad app, with Resources (their Info.plists); on Linux and Windows the Remote target below builds RemoteMain.swift.
+// iPad app, with Resources (their Info.plists); on Linux and Windows the Remote target below builds RemoteMain.swift, on Android the
+// RemoteMobile one RemoteMobileMain.swift.
 // The kits (RemoteUI and the layers under it) are the package one folder up, which other repositories can depend on
 // without the app.
 
@@ -37,7 +38,7 @@ let package = Package(
     .target(name: "RemoteApp", dependencies: appDependencies, swiftSettings: app),
   ])
 
-#if os(Windows) || os(Linux)
+#if os(Windows) || os(Linux) || V57_ANDROID
 // Off Apple platforms SwiftUI is v57/SwiftUI. Only here: on Apple platforms the apps use Apple's SwiftUI, and
 // v57/SwiftUI (with its swift-syntax) stays out of the package graph Xcode resolves.
 package.dependencies += [v57("SwiftUI")]
@@ -57,6 +58,18 @@ package.targets.append(
   .executableTarget(
     name: "Remote", dependencies: ["RemoteApp", .product(name: "SwiftUI", package: "SwiftUI")], swiftSettings: app))
 package.products.append(.executable(name: "Remote", targets: ["Remote"]))
+#elseif V57_ANDROID
+// The viewer the iPhone and iPad have, in place of the host's app: a shared library the Kotlin host loads (SwiftUI's
+// Android/scripts/build-app --package-path <this folder> --product RemoteAndroid).
+package.targets = [
+  .target(
+    name: "RemoteMobileApp", dependencies: appDependencies + [.product(name: "SwiftUI", package: "SwiftUI")],
+    swiftSettings: app),
+  .target(
+    name: "RemoteMobile", dependencies: ["RemoteMobileApp", .product(name: "SwiftUI", package: "SwiftUI")],
+    swiftSettings: app),
+]
+package.products = [.library(name: "RemoteAndroid", type: .dynamic, targets: ["RemoteMobile"])]
 #endif
 #else
 // The iPhone and iPad app (a viewer): iOS-only code, an empty module on the Mac (where swift build builds it too).

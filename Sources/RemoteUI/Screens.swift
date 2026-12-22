@@ -20,7 +20,7 @@ public struct SessionView: View {
   @AppStorage("RemoteTouchMode") private var touchMode = TouchMode.touch
   @State private var usesRightButton = false
 
-  /// `onClose` adds a close button (iPhone and iPad, where the session covers the screen); `openWindow` opens one of
+  /// `onClose` adds a close button (iPhone, iPad and Android, where the session covers the screen); `openWindow` opens one of
   /// the host's windows as its own stream (a tab, or a window on the Mac).
   public init(session: ViewerSession, onClose: (() -> Void)? = nil, openWindow: ((WindowInfo) -> Void)? = nil) {
     self.session = session
@@ -32,7 +32,8 @@ public struct SessionView: View {
     ZStack {
       RemoteVideoView(
         presenter: session.presenter, send: { session.send($0) }, showsKeyboard: showsKeyboard, touchMode: touchMode,
-        usesRightButton: usesRightButton, screenChanged: { session.setScreen(maxDimension: $0) }
+        usesRightButton: usesRightButton, keyboardHidden: { showsKeyboard = false },
+        screenChanged: { session.setScreen(maxDimension: $0) }
       )
       .ignoresSafeArea()
       if case .streaming(let info) = session.state {
@@ -369,7 +370,7 @@ public struct HostList: View {
     "Type the address of a Mac, PC or Linux desktop sharing its screen."
   }
   private static var addressHelp: LocalizedStringKey { "host:port" }
-  #elseif os(Linux)
+  #elseif os(Linux) || os(Android)
   private static var emptyFooter: LocalizedStringKey { "Computers sharing their screen on this network show up here." }
   private static var addressHelp: LocalizedStringKey { "host:port, for a host Bonjour can't see" }
   #else

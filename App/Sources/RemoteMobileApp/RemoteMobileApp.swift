@@ -1,58 +1,64 @@
-// The iPhone and iPad app (a viewer); its entry point is App/Sources/RemoteMobile/RemoteMobileMain.swift. iOS only:
-// App/Package.swift builds this library on the Mac too (swift build), where fullScreenCover does not exist.
-#if os(iOS)
+// The iPhone and iPad app (a viewer), and Android's; its entry point is App/Sources/RemoteMobile/RemoteMobileMain.swift.
+// Only there: App/Package.swift builds this library on the Mac too (swift build), where fullScreenCover does not exist.
+#if os(iOS) || os(Android)
 import ComponentKit
 import RemoteUI
 import SwiftUI
 
 public struct RemoteMobileApp: App {
+  public init() {}
+
+  public var body: some Scene {
+    WindowGroup { MobileRoot() }
+  }
+}
+
+/// The host list, with the streams over it. A view rather than the app's body: v57/SwiftUI (Android) keeps no `@State` of an
+/// `App`.
+struct MobileRoot: View {
   @State private var sessions = SessionStore()
   /// The streams open to a host (one per window) and the one in front; the others are paused.
   @State private var streams: [ViewerSession] = []
   @State private var front: UUID?
 
-  public init() {}
-
-  public var body: some Scene {
-    WindowGroup {
-      NavigationStack {
-        ScrollView {
-          HostList { open(sessions.open($0)) }
-            .padding(16)
-            .frame(maxWidth: 600)
-        }
-        .navigationTitle("Remote")
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        HostList { open(sessions.open($0)) }
+          .padding(16)
+          .frame(maxWidth: 600)
       }
-      .fullScreenCover(isPresented: Binding(get: { !streams.isEmpty }, set: { if !$0 { closeAll() } })) {
-        StreamTabs(streams: streams, front: $front, close: close) { window in
-          guard let host = streams.first?.host else { return }
-          open(sessions.open(host, window: window.id))
-        }
-        .componentKit()
-        .persistentSystemOverlays(.hidden)
+      .navigationTitle("Remote")
+    }
+    .fullScreenCover(isPresented: Binding(get: { !streams.isEmpty }, set: { if !$0 { closeAll() } })) {
+      StreamTabs(streams: streams, front: $front, close: close) { window in
+        guard let host = streams.first?.host else { return }
+        open(sessions.open(host, window: window.id))
       }
       .componentKit()
-      .task { debugConnect() }
-      .onChange(of: front) { for stream in streams { stream.isShown = stream.id == front } }
-      #if DEBUG
-      // `RemoteOpenWindows` = "Safari,Finder" (Debug): once the first stream's host lists its windows, those apps'
-      // windows open as more tabs.
-      .onChange(of: streams.first?.windows ?? []) { _, list in
-        // `RemoteSelectWindow` = "<title prefix>" switches the first stream to that window.
-        if let title = debugValue("RemoteSelectWindow"), let window = list.first(where: { $0.title.hasPrefix(title) }) {
-          streams.first?.selectWindow(window.id)
-        }
-        guard let apps = debugValue("RemoteOpenWindows")?.split(separator: ",").map(String.init),
-          let host = streams.first?.host, streams.count == 1
-        else { return }
-        for window in list where apps.contains(window.app) { open(sessions.open(host, window: window.id)) }
-      }
-      .onChange(of: streams.first?.isStreaming ?? false) { _, streaming in
-        let asks = debugValue("RemoteOpenWindows") != nil || debugValue("RemoteSelectWindow") != nil
-        if streaming, asks, streams.count == 1 { streams.first?.requestWindows() }
-      }
-      #endif
+      .persistentSystemOverlays(.hidden)
     }
+    .componentKit()
+    .task { debugConnect() }
+    .onChange(of: front) { for stream in streams { stream.isShown = stream.id == front } }
+    #if DEBUG
+    // `RemoteOpenWindows` = "Safari,Finder" (Debug): once the first stream's host lists its windows, those apps'
+    // windows open as more tabs.
+    .onChange(of: streams.first?.windows ?? []) { _, list in
+      // `RemoteSelectWindow` = "<title prefix>" switches the first stream to that window.
+      if let title = debugValue("RemoteSelectWindow"), let window = list.first(where: { $0.title.hasPrefix(title) }) {
+        streams.first?.selectWindow(window.id)
+      }
+      guard let apps = debugValue("RemoteOpenWindows")?.split(separator: ",").map(String.init),
+        let host = streams.first?.host, streams.count == 1
+      else { return }
+      for window in list where apps.contains(window.app) { open(sessions.open(host, window: window.id)) }
+    }
+    .onChange(of: streams.first?.isStreaming ?? false) { _, streaming in
+      let asks = debugValue("RemoteOpenWindows") != nil || debugValue("RemoteSelectWindow") != nil
+      if streaming, asks, streams.count == 1 { streams.first?.requestWindows() }
+    }
+    #endif
   }
 
   private func open(_ session: ViewerSession) {
@@ -79,6 +85,7 @@ public struct RemoteMobileApp: App {
   /// Debug builds connect at launch to `-RemoteConnect host:port` (or `SIMCTL_CHILD_RemoteConnect`).
   private func debugConnect() {
     #if DEBUG
+    #if canImport(Darwin)
     if ProcessInfo.processInfo.environment["REMOTE_DEBUG"] == "1" {
       var list: UnsafeMutablePointer<ifaddrs>?
       if getifaddrs(&list) == 0 {
@@ -94,6 +101,7 @@ public struct RemoteMobileApp: App {
         freeifaddrs(list)
       }
     }
+    #endif
     let address = UserDefaults.standard.string(forKey: "RemoteConnect")
       ?? ProcessInfo.processInfo.environment["RemoteConnect"]
     guard let address, streams.isEmpty else { return }
