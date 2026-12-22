@@ -47,12 +47,12 @@ if arguments.contains("--list") {
 
 let deviceName = ProcessInfo.processInfo.hostName
 do {
-  try LinuxQUIC.open()
+  try MsQUIC.open()
 } catch {
   print("Remote: \(error)")
   exit(1)
 }
-let identity: LinuxIdentity
+let identity: QUICIdentity
 do {
   identity = try LinuxIdentity.loadOrCreate(name: deviceName)
 } catch {
@@ -111,7 +111,7 @@ host.onStateChange = { state in
   }
 }
 
-let listener = LinuxQUICListener(identity: identity, port: port)
+let listener = MsQUICListener(identity: identity, port: port)
 do {
   try listener.start { [host] connection in host.accept(connection) }
 } catch {

@@ -1,11 +1,12 @@
-// QUIC for the Linux host through msquic, speaking what Remote's Apple side speaks over Network.framework: ALPN
+// QUIC through msquic on Linux and Android, speaking what Remote's Apple side speaks over Network.framework: ALPN
 // "v57remote", TLS 1.3 with a self-signed certificate on each side (any accepted; the session pins fingerprints),
 // one bidirectional stream for control messages and DATAGRAM frames for video.
 // The certificates come and go as DER (QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES), named through OpenSSL.
 #ifdef __linux__
 #define _GNU_SOURCE
-#include "CRemoteLinux.h"
+#include "CRemoteQUIC.h"
 #include "msquic/msquic.h"
+#include "openssl_names.h"
 #include <dlfcn.h>
 #include <openssl/x509.h>
 #include <pthread.h>
@@ -16,10 +17,15 @@
 static const QUIC_API_TABLE *MsQuic;
 static HQUIC Registration;
 
+#ifndef __ANDROID__
 typedef QUIC_STATUS(QUIC_API *MsQuicOpenVersionFn)(uint32_t, const void **);
+#endif
 
 int32_t rl_quic_open(const char *path) {
   if (MsQuic) return 0;
+#ifdef __ANDROID__
+  QUIC_STATUS status = MsQuicOpenVersion(QUIC_API_VERSION_2, (const void **)&MsQuic);
+#else
   void *module = dlopen(path ? path : "libmsquic.so.2", RTLD_NOW | RTLD_LOCAL);
   if (!module) {
     fprintf(stderr, "Remote: %s\n", dlerror());
@@ -28,6 +34,7 @@ int32_t rl_quic_open(const char *path) {
   MsQuicOpenVersionFn open = (MsQuicOpenVersionFn)dlsym(module, "MsQuicOpenVersion");
   if (!open) return -3;
   QUIC_STATUS status = open(QUIC_API_VERSION_2, (const void **)&MsQuic);
+#endif
   if (QUIC_FAILED(status)) return (int32_t)status;
   QUIC_REGISTRATION_CONFIG config = {"remote", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
   status = MsQuic->RegistrationOpen(&config, &Registration);
@@ -271,8 +278,7 @@ void rl_conn_close(RLConn *c) {
 
 // MARK: Configuration
 
-static HQUIC OpenConfiguration(const char *alpn, const char *certificateFile, const char *keyFile, int server,
-                               int32_t *status) {
+static HQUIC OpenConfiguration(const char *alpn, const RLCredential *identity, int server, int32_t *status) {
   QUIC_BUFFER alpnBuffer = {(uint32_t)strlen(alpn), (uint8_t *)alpn};
   QUIC_SETTINGS settings = {0};
   settings.IdleTimeoutMs = 15000;
@@ -292,9 +298,15 @@ static HQUIC OpenConfiguration(const char *alpn, const char *certificateFile, co
     return NULL;
   }
   QUIC_CREDENTIAL_CONFIG credential = {0};
-  QUIC_CERTIFICATE_FILE file = {keyFile, certificateFile};
-  credential.Type = QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE;
-  credential.CertificateFile = &file;
+  QUIC_CERTIFICATE_FILE file = {identity->keyFile, identity->certificateFile};
+  QUIC_CERTIFICATE_PKCS12 pkcs12 = {identity->pkcs12, (uint32_t)identity->pkcs12Length, NULL};
+  if (identity->pkcs12) {
+    credential.Type = QUIC_CREDENTIAL_TYPE_CERTIFICATE_PKCS12;
+    credential.CertificatePkcs12 = &pkcs12;
+  } else {
+    credential.Type = QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE;
+    credential.CertificateFile = &file;
+  }
   credential.Flags = QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED | QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION |
                      QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES;
   credential.Flags |= server ? QUIC_CREDENTIAL_FLAG_REQUIRE_CLIENT_AUTHENTICATION : QUIC_CREDENTIAL_FLAG_CLIENT;
@@ -327,13 +339,13 @@ static QUIC_STATUS QUIC_API ListenerCallback(HQUIC listener, void *context, QUIC
   return MsQuic->ConnectionSetConfiguration(connection, l->configuration);
 }
 
-RLListener *rl_quic_listen(uint16_t port, const char *alpn, const char *certificateFile, const char *keyFile,
+RLListener *rl_quic_listen(uint16_t port, const char *alpn, const RLCredential *credential,
                            void (*accept)(void *, RLConn *), void *listenerContext, int32_t *status) {
   if (!MsQuic) {
     *status = -1;
     return NULL;
   }
-  HQUIC configuration = OpenConfiguration(alpn, certificateFile, keyFile, 1, status);
+  HQUIC configuration = OpenConfiguration(alpn, credential, 1, status);
   if (!configuration) return NULL;
   RLListener *l = calloc(1, sizeof(RLListener));
   l->configuration = configuration;
@@ -363,13 +375,13 @@ void rl_quic_listener_close(RLListener *l) {
   MsQuic->ListenerClose(l->listener);
 }
 
-RLConn *rl_quic_connect(const char *host, uint16_t port, const char *alpn, const char *certificateFile,
-                        const char *keyFile, int32_t *status) {
+RLConn *rl_quic_connect(const char *host, uint16_t port, const char *alpn, const RLCredential *credential,
+                        int32_t *status) {
   if (!MsQuic) {
     *status = -1;
     return NULL;
   }
-  HQUIC configuration = OpenConfiguration(alpn, certificateFile, keyFile, 0, status);
+  HQUIC configuration = OpenConfiguration(alpn, credential, 0, status);
   if (!configuration) return NULL;
   HQUIC connection = NULL;
   RLConn *c = NewConn(NULL, configuration, 0);

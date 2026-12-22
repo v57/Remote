@@ -107,14 +107,19 @@ dependencies += [v57("Component"), v57("SwiftUI")]
 // x264 and libavcodec, and an X11 desktop (XGetImage/MIT-SHM capture, XTest input, a plain window for the viewer).
 // apt: libmsquic libx264-dev libavcodec-dev libswscale-dev libxtst-dev libxext-dev libssl-dev.
 targets += [
+  // QUIC and the device identity, which Android shares.
   .target(
-    name: "CRemoteLinux", exclude: ["msquic"],
+    name: "CRemoteQUIC", exclude: ["msquic"], linkerSettings: [.linkedLibrary("crypto"), .linkedLibrary("dl")]),
+  .target(name: "RemoteQUIC", dependencies: ["RemoteKit", "CRemoteQUIC"], swiftSettings: library),
+  .target(
+    name: "CRemoteLinux",
     linkerSettings: [
       .linkedLibrary("x264"), .linkedLibrary("avcodec"), .linkedLibrary("avutil"), .linkedLibrary("swscale"),
-      .linkedLibrary("X11"), .linkedLibrary("Xext"), .linkedLibrary("Xtst"), .linkedLibrary("crypto"),
-      .linkedLibrary("dl"),
+      .linkedLibrary("X11"), .linkedLibrary("Xext"), .linkedLibrary("Xtst"),
     ]),
-  .target(name: "RemoteLinux", dependencies: ["RemoteKit", "CRemoteLinux"], swiftSettings: library),
+  .target(
+    name: "RemoteLinux", dependencies: ["RemoteKit", "RemoteQUIC", "CRemoteQUIC", "CRemoteLinux"],
+    swiftSettings: library),
   .executableTarget(name: "RemoteHostLinux", dependencies: ["RemoteLinux"], swiftSettings: library),
   .executableTarget(name: "RemoteViewerLinux", dependencies: ["RemoteLinux"], swiftSettings: library),
 ]

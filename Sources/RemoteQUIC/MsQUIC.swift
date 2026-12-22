@@ -1,18 +1,23 @@
-#if os(Linux)
-import CRemoteLinux
+#if os(Linux) || os(Android)
+import CRemoteQUIC
 import Foundation
 import RemoteCore
 
-/// QUIC on Linux through msquic, wire-compatible with `QUICTransport` on Apple platforms: the control stream starts
+/// QUIC on Linux and Android through msquic, wire-compatible with `QUICTransport` on Apple platforms: the control stream starts
 /// with the magic "RMS1" and the datagram flow with a "RDG1" datagram (Network.framework's flows, see
 /// QUICTransport.swift), messages are u32-length-prefixed, and the peer's certificate fingerprint identifies it.
-public enum LinuxQUIC {
+public enum MsQUIC {
   public static let alpn = "v57remote"
   static let streamMagic = Data("RMS1".utf8)
   static let datagramMagic = Data("RDG1".utf8)
 
-  /// Loads libmsquic.so.2: next to the program, else from the library path (Microsoft's libmsquic package).
+  /// Loads libmsquic.so.2: next to the program, else from the library path (Microsoft's libmsquic package). Android has
+  /// it built in.
   public static func open() throws {
+    #if os(Android)
+    let status = rl_quic_open(nil)
+    guard status == 0 else { throw QUICError.quic(status) }
+    #else
     let beside = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
       .appendingPathComponent("libmsquic.so.2").path
     var last: Int32 = -1
@@ -23,39 +28,35 @@ public enum LinuxQUIC {
         return
       }
     }
-    throw LinuxError.quic(last)
+    throw QUICError.quic(last)
+    #endif
   }
 
-  /// Connects to a host (a viewer on Linux).
-  public static func connect(host: String, port: UInt16, identity: LinuxIdentity) throws -> any Connection {
+  /// Connects to a host, as a viewer.
+  public static func connect(host: String, port: UInt16, identity: QUICIdentity) throws -> any Connection {
     var status: Int32 = 0
-    guard let connection = rl_quic_connect(host, port, alpn, identity.certificateFile, identity.keyFile, &status) else {
-      throw LinuxError.quic(status)
-    }
-    return LinuxQUICConnection(connection, isServer: false, localFingerprint: identity.fingerprint)
+    let connection = identity.withCredential { rl_quic_connect(host, port, alpn, $0, &status) }
+    guard let connection else { throw QUICError.quic(status) }
+    return MsQUICConnection(connection, isServer: false, localFingerprint: identity.fingerprint)
   }
 }
 
-public enum LinuxError: Error, CustomStringConvertible {
+public enum QUICError: Error, CustomStringConvertible {
   case quic(Int32)
   case identity(String)
-  case encoder(Int32)
-  case display
 
   public var description: String {
     switch self {
     case .quic(let status): "QUIC failed: 0x\(String(UInt32(bitPattern: status), radix: 16))"
     case .identity(let message): "No device identity: \(message)"
-    case .encoder(let status): "No H.264 encoder: \(status)"
-    case .display: "Can't open the X display (is DISPLAY set?)"
     }
   }
 }
 
-final class LinuxQUICConnection: Connection, @unchecked Sendable {
+final class MsQUICConnection: Connection, @unchecked Sendable {
   private let connection: OpaquePointer
   private let isServer: Bool
-  private let queue = DispatchQueue(label: "dev.v57.remote.linux-quic")
+  private let queue = DispatchQueue(label: "dev.v57.remote.msquic")
   private var onEvent: (@Sendable (ConnectionEvent) -> Void)?
   private var pending: [ConnectionEvent] = []
   private var buffer = Data()
@@ -92,10 +93,10 @@ final class LinuxQUICConnection: Connection, @unchecked Sendable {
   fileprivate func ready(certificate: Data, name: String) {
     queue.async { [self] in
       if !isServer, !sentMagic {
-        // A Linux viewer opens the flows the way Network.framework's host expects them.
+        // A viewer opens the flows the way Network.framework's host expects them.
         sentMagic = true
-        send(LinuxQUIC.streamMagic)
-        LinuxQUIC.datagramMagic.withUnsafeBytes { _ = rl_conn_send_datagram(connection, $0.baseAddress, $0.count) }
+        send(MsQUIC.streamMagic)
+        MsQUIC.datagramMagic.withUnsafeBytes { _ = rl_conn_send_datagram(connection, $0.baseAddress, $0.count) }
       }
       emit(.ready(PeerIdentity(fingerprint: SHA256Digest.hex(certificate), name: name)))
     }
@@ -106,7 +107,7 @@ final class LinuxQUICConnection: Connection, @unchecked Sendable {
       buffer.append(data)
       if isServer, !sawStreamMagic {
         guard buffer.count >= 4 else { return }
-        guard buffer.prefix(4) == LinuxQUIC.streamMagic else {
+        guard buffer.prefix(4) == MsQUIC.streamMagic else {
           emit(.closed("the control stream didn't start with RMS1"))
           return close()
         }
@@ -125,7 +126,7 @@ final class LinuxQUICConnection: Connection, @unchecked Sendable {
   }
 
   fileprivate func received(datagram data: Data) {
-    guard data != LinuxQUIC.datagramMagic else { return }
+    guard data != MsQUIC.datagramMagic else { return }
     queue.async { [self] in emit(.datagram(data)) }
   }
 
@@ -156,8 +157,8 @@ final class LinuxQUICConnection: Connection, @unchecked Sendable {
   func close() { rl_conn_close(connection) }
 }
 
-private func connection(_ context: UnsafeMutableRawPointer?) -> LinuxQUICConnection {
-  Unmanaged<LinuxQUICConnection>.fromOpaque(context!).takeUnretainedValue()
+private func connection(_ context: UnsafeMutableRawPointer?) -> MsQUICConnection {
+  Unmanaged<MsQUICConnection>.fromOpaque(context!).takeUnretainedValue()
 }
 
 private let readyCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int, UnsafePointer<CChar>?) -> Void = {
@@ -183,14 +184,14 @@ private let closedCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePoin
 }
 
 /// Accepts sessions on a UDP port.
-public final class LinuxQUICListener: Listener, @unchecked Sendable {
-  private let identity: LinuxIdentity
+public final class MsQUICListener: Listener, @unchecked Sendable {
+  private let identity: QUICIdentity
   private let requestedPort: UInt16
   private var listener: OpaquePointer?
   private var onConnection: (@Sendable (any Connection) -> Void)?
   public private(set) var port: UInt16?
 
-  public init(identity: LinuxIdentity, port: UInt16) {
+  public init(identity: QUICIdentity, port: UInt16) {
     self.identity = identity
     self.requestedPort = port
   }
@@ -199,19 +200,19 @@ public final class LinuxQUICListener: Listener, @unchecked Sendable {
     self.onConnection = onConnection
     var status: Int32 = 0
     let context = Unmanaged.passRetained(self).toOpaque()
-    guard
-      let listener = rl_quic_listen(
-        requestedPort, LinuxQUIC.alpn, identity.certificateFile, identity.keyFile, acceptCallback, context, &status)
-    else {
-      Unmanaged<LinuxQUICListener>.fromOpaque(context).release()
-      throw LinuxError.quic(status)
+    let listener = identity.withCredential {
+      rl_quic_listen(requestedPort, MsQUIC.alpn, $0, acceptCallback, context, &status)
+    }
+    guard let listener else {
+      Unmanaged<MsQUICListener>.fromOpaque(context).release()
+      throw QUICError.quic(status)
     }
     self.listener = listener
     port = requestedPort
   }
 
   fileprivate func accept(_ connection: OpaquePointer) {
-    onConnection?(LinuxQUICConnection(connection, isServer: true, localFingerprint: identity.fingerprint))
+    onConnection?(MsQUICConnection(connection, isServer: true, localFingerprint: identity.fingerprint))
   }
 
   public func stop() {
@@ -222,6 +223,6 @@ public final class LinuxQUICListener: Listener, @unchecked Sendable {
 
 private let acceptCallback: @convention(c) (UnsafeMutableRawPointer?, OpaquePointer?) -> Void = { context, connection in
   guard let context, let connection else { return }
-  Unmanaged<LinuxQUICListener>.fromOpaque(context).takeUnretainedValue().accept(connection)
+  Unmanaged<MsQUICListener>.fromOpaque(context).takeUnretainedValue().accept(connection)
 }
 #endif

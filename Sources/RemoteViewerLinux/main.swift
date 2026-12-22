@@ -32,11 +32,11 @@ func fail(_ message: String) -> Never {
 }
 
 rl_line_buffer_stdout()
-do { try LinuxQUIC.open() } catch { fail("\(error)") }
-let identity: LinuxIdentity
+do { try MsQUIC.open() } catch { fail("\(error)") }
+let identity: QUICIdentity
 do { identity = try LinuxIdentity.loadOrCreate(name: deviceName) } catch { fail("\(error)") }
 let connection: any Connection
-do { connection = try LinuxQUIC.connect(host: hostName, port: port, identity: identity) } catch {
+do { connection = try MsQUIC.connect(host: hostName, port: port, identity: identity) } catch {
   fail("Can't reach \(address): \(error)")
 }
 
@@ -50,7 +50,7 @@ let viewer = RemoteViewer(
 #if DEBUG
 viewer.acceptsNewHost = arguments.contains("--trust-new-host")
 #endif
-viewer.reconnect = { [hostName, port, identity] in try? LinuxQUIC.connect(host: hostName, port: port, identity: identity) }
+viewer.reconnect = { [hostName, port, identity] in try? MsQUIC.connect(host: hostName, port: port, identity: identity) }
 
 let window = LinuxViewerWindow()
 do { try window.open(title: "Remote — \(address)") } catch { fail("\(error)") }

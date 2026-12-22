@@ -10,9 +10,9 @@ import RemoteTransport
 /// x264 and XTest (`HostController`).
 enum NativeRemote {
   /// Loads msquic once; the error says why QUIC is missing.
-  static let quic: Result<Void, Error> = Result { try LinuxQUIC.open() }
+  static let quic: Result<Void, Error> = Result { try MsQUIC.open() }
 
-  static func identity() throws -> LinuxIdentity {
+  static func identity() throws -> QUICIdentity {
     try quic.get()
     return try LinuxIdentity.loadOrCreate(name: Device.name)
   }
@@ -26,12 +26,12 @@ enum NativeRemote {
   static func viewer(for host: DiscoveredHost, window: UInt32, maxDimension: Int) throws -> RemoteViewer {
     let identity = try identity()
     let (name, port) = (host.hostName, host.port)
-    let connection = try LinuxQUIC.connect(host: name, port: port, identity: identity)
+    let connection = try MsQUIC.connect(host: name, port: port, identity: identity)
     let viewer = RemoteViewer(
       deviceName: Device.name, connection: connection, trust: knownHosts, hostKey: host.id, maxDimension: maxDimension, window: window,
       codecs: FFmpegDecoder.codecs,
       makeDecoder: { onFrame, onNeedsKeyframe in FFmpegDecoder(onFrame: onFrame, onNeedsKeyframe: onNeedsKeyframe) })
-    viewer.reconnect = { try? LinuxQUIC.connect(host: name, port: port, identity: identity) }
+    viewer.reconnect = { try? MsQUIC.connect(host: name, port: port, identity: identity) }
     return viewer
   }
 
@@ -56,9 +56,9 @@ enum NativeRemote {
   }
 
   static func listen(
-    identity: LinuxIdentity, port: UInt16, onConnection: @escaping @Sendable (any Connection) -> Void
+    identity: QUICIdentity, port: UInt16, onConnection: @escaping @Sendable (any Connection) -> Void
   ) throws -> any Listener {
-    let listener = LinuxQUICListener(identity: identity, port: port)
+    let listener = MsQUICListener(identity: identity, port: port)
     try listener.start(onConnection: onConnection)
     return listener
   }
