@@ -48,7 +48,12 @@ struct RLConn {
   HQUIC stream;
   HQUIC configuration;
   int server;
-  volatile int closed;
+  /// Guards `stream`, `streamEnded` and `closed`, and is held while a handle is used: msquic frees the handles on its own
+  /// threads once a stream or the connection is over.
+  pthread_mutex_t handles;
+  int streamEnded;
+  int closed;
+  /// Guards the callbacks.
   pthread_mutex_t lock;
   RLConnCallbacks callbacks;
   void *context;
@@ -145,7 +150,10 @@ static QUIC_STATUS QUIC_API ConnectionCallback(HQUIC connection, void *context, 
     }
     break;
   case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE:
-    __atomic_store_n(&c->closed, 1, __ATOMIC_SEQ_CST);
+    // Once this has the lock, no send or close is using the handle any more, and none starts.
+    pthread_mutex_lock(&c->handles);
+    c->closed = 1;
+    pthread_mutex_unlock(&c->handles);
     Deliver(c, 3, NULL, 0);
     if (!event->SHUTDOWN_COMPLETE.AppCloseInProgress) MsQuic->ConnectionClose(connection);
     // The RLConn stays allocated: Swift may still hold it (sends then see `closed`).
@@ -154,6 +162,16 @@ static QUIC_STATUS QUIC_API ConnectionCallback(HQUIC connection, void *context, 
     break;
   }
   return QUIC_STATUS_SUCCESS;
+}
+
+/// The control stream is over: msquic frees its handle next, so nothing may send on it.
+static void EndStream(RLConn *c, HQUIC stream) {
+  pthread_mutex_lock(&c->handles);
+  if (c->stream == stream) {
+    c->stream = NULL;
+    c->streamEnded = 1;
+  }
+  pthread_mutex_unlock(&c->handles);
 }
 
 static QUIC_STATUS QUIC_API StreamCallback(HQUIC stream, void *context, QUIC_STREAM_EVENT *event) {
@@ -173,6 +191,7 @@ static QUIC_STATUS QUIC_API StreamCallback(HQUIC stream, void *context, QUIC_STR
     MsQuic->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
     break;
   case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
+    EndStream(c, stream);
     if (!event->SHUTDOWN_COMPLETE.AppCloseInProgress) MsQuic->StreamClose(stream);
     break;
   default:
@@ -195,9 +214,12 @@ static QUIC_STATUS QUIC_API PeerStreamCallback(HQUIC stream, void *context, QUIC
           length--;
         }
         if (peer->count < 4) continue;
-        if (memcmp(peer->head, "RMS1", 4) == 0 && !c->stream) {
+        pthread_mutex_lock(&c->handles);
+        int isControl = memcmp(peer->head, "RMS1", 4) == 0 && !c->stream && !c->streamEnded;
+        if (isControl) c->stream = stream;
+        pthread_mutex_unlock(&c->handles);
+        if (isControl) {
           peer->role = 1;
-          c->stream = stream;
           Deliver(c, 1, peer->head, 4);
         } else {
           peer->role = 2;
@@ -214,6 +236,7 @@ static QUIC_STATUS QUIC_API PeerStreamCallback(HQUIC stream, void *context, QUIC
     if (peer->role == 1) MsQuic->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
     break;
   case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
+    EndStream(c, stream);
     if (!event->SHUTDOWN_COMPLETE.AppCloseInProgress) MsQuic->StreamClose(stream);
     free(peer);
     break;
@@ -229,6 +252,7 @@ static RLConn *NewConn(HQUIC connection, HQUIC configuration, int server) {
   c->configuration = configuration;
   c->server = server;
   pthread_mutex_init(&c->lock, NULL);
+  pthread_mutex_init(&c->handles, NULL);
   return c;
 }
 
@@ -248,32 +272,42 @@ static QUIC_BUFFER *CopyBuffer(const uint8_t *data, size_t length) {
   return buffer;
 }
 
-int32_t rl_conn_send_stream(RLConn *c, const uint8_t *data, size_t length) {
-  if (c->closed) return -1;
+/// With `handles` held. msquic only queues these calls, so the callbacks that take the lock don't wait on it for long.
+static QUIC_STATUS SendStream(RLConn *c, QUIC_BUFFER *buffer) {
+  if (c->closed || c->streamEnded) return QUIC_STATUS_INVALID_STATE;
   if (!c->stream) {
     // The side that speaks first opens the control stream (a viewer on Windows).
     QUIC_STATUS status = MsQuic->StreamOpen(c->connection, QUIC_STREAM_OPEN_FLAG_NONE, StreamCallback, c, &c->stream);
-    if (QUIC_FAILED(status)) return (int32_t)status;
+    if (QUIC_FAILED(status)) return status;
     status = MsQuic->StreamStart(c->stream, QUIC_STREAM_START_FLAG_NONE);
-    if (QUIC_FAILED(status)) return (int32_t)status;
+    if (QUIC_FAILED(status)) return status;
   }
+  return MsQuic->StreamSend(c->stream, buffer, 1, QUIC_SEND_FLAG_NONE, buffer);
+}
+
+int32_t rl_conn_send_stream(RLConn *c, const uint8_t *data, size_t length) {
   QUIC_BUFFER *buffer = CopyBuffer(data, length);
-  QUIC_STATUS status = MsQuic->StreamSend(c->stream, buffer, 1, QUIC_SEND_FLAG_NONE, buffer);
+  pthread_mutex_lock(&c->handles);
+  QUIC_STATUS status = SendStream(c, buffer);
+  pthread_mutex_unlock(&c->handles);
   if (QUIC_FAILED(status)) free(buffer);
   return QUIC_FAILED(status) ? (int32_t)status : 0;
 }
 
 int32_t rl_conn_send_datagram(RLConn *c, const uint8_t *data, size_t length) {
-  if (c->closed) return -1;
   QUIC_BUFFER *buffer = CopyBuffer(data, length);
-  QUIC_STATUS status = MsQuic->DatagramSend(c->connection, buffer, 1, QUIC_SEND_FLAG_NONE, buffer);
+  pthread_mutex_lock(&c->handles);
+  QUIC_STATUS status = c->closed ? QUIC_STATUS_INVALID_STATE
+                                 : MsQuic->DatagramSend(c->connection, buffer, 1, QUIC_SEND_FLAG_NONE, buffer);
+  pthread_mutex_unlock(&c->handles);
   if (QUIC_FAILED(status)) free(buffer);
   return QUIC_FAILED(status) ? (int32_t)status : 0;
 }
 
 void rl_conn_close(RLConn *c) {
-  if (c->closed) return;
-  MsQuic->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+  pthread_mutex_lock(&c->handles);
+  if (!c->closed) MsQuic->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+  pthread_mutex_unlock(&c->handles);
 }
 
 // MARK: Configuration

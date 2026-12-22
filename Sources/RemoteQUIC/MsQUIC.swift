@@ -143,7 +143,12 @@ final class MsQUICConnection: Connection, @unchecked Sendable {
     var framed = Data(capacity: data.count + 4)
     withUnsafeBytes(of: UInt32(data.count).littleEndian) { framed.append(contentsOf: $0) }
     framed.append(data)
-    queue.async { [self, framed] in send(framed) }
+    queue.async { [self, framed] in
+      // Before a viewer's stream is open there's nothing to send on, as on Apple platforms: the session repeats its
+      // settings once it starts. Sent anyway, it would come ahead of the magic and the host would drop the stream.
+      guard isServer || sentMagic else { return }
+      send(framed)
+    }
   }
 
   private func send(_ data: Data) {
