@@ -220,9 +220,18 @@ public struct DeviceIdentity: @unchecked Sendable {
   }
 }
 
-public enum IdentityError: Error, Equatable {
+public enum IdentityError: LocalizedError, Equatable {
   case keychain(OSStatus)
   case certificate
+
+  public var errorDescription: String? {
+    switch self {
+    case .keychain(let status):
+      let reason = SecCopyErrorMessageString(status, nil) as String? ?? "unknown error"
+      return "This device's key couldn't be read from the keychain or saved to it: \(reason) (\(status))"
+    case .certificate: return "This device's certificate couldn't be made."
+    }
+  }
 }
 
 /// A minimal X.509 v3 certificate (ECDSA P-256 with SHA-256), signed by its own key. Nothing validates it against a

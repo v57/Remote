@@ -12,6 +12,9 @@
 	<array>
 		<string>$(AppIdentifierPrefix)dev.v57.shared</string>
 		<string>$(AppIdentifierPrefix)dev.v57.records</string>
+		<!-- The app's own group, for its identity (DeviceIdentity.ownGroup): a Mac gives an app that lists groups only
+		     those, and without this one sharing and connecting failed (-34018). -->
+		<string>$(AppIdentifierPrefix)dev.v57.remote</string>
 	</array>
 </dict>
 </plist>
